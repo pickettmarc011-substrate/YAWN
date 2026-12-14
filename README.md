@@ -221,6 +221,21 @@ strategies and reserves enough budget for the complete group before starting
 a fixture. The two deterministic strategies use the same model-backed
 interpretation tool as the tool-calling baseline.
 
+### Three-way evaluation
+
+`compare --offline --evaluation` combines both existing fixture suites with
+four additional cases. Two cases deliberately omit the ledger capability
+contract from YAWN's planning registry while keeping the ledger submission
+tool and guard available to all strategies. Their counterparts exercise the
+same changed conditions with the full registry. An expected-domain-outcome
+mismatch still yields exit status 1, including on the ablation. Compare total
+tokens and orchestration tokens separately using the per-generation purpose
+in the trace.
+
+```powershell
+dotnet run --project src/Yawn.Demo -c Release -- compare --live --model MODEL --max-model-calls 6 --max-total-tokens 12000 --max-output-tokens 1024 --evaluation --repeats 3 --max-batch-model-calls 250 --max-batch-total-tokens 200000 --trace three-way.jsonl
+```
+
 Both live fixture sets require a batch budget and an explicit repeat count
 in addition to the per-run limits. This example runs `held-out-v1`.
 

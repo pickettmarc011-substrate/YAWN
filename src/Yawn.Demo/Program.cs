@@ -11,7 +11,7 @@ var tracePath = args is ["compare", .., "--trace", var traceFile] ? traceFile : 
 if (tracePath is not null)
     args = args[..^2];
 if (args is ["compare", "--live", ..] or ["compare", "--offline"] or ["compare", "--offline", "--held-out"]
-    or ["compare", "--offline", "--route-change"])
+    or ["compare", "--offline", "--route-change"] or ["compare", "--offline", "--evaluation"])
 {
     try
     {
@@ -21,16 +21,18 @@ if (args is ["compare", "--live", ..] or ["compare", "--offline"] or ["compare",
         if (args is ["compare", "--live", ..])
             return await RunLiveAsync(args, trace);
 
+        var evaluation = args is ["compare", "--offline", "--evaluation"];
         var routeChange = args is ["compare", "--offline", "--route-change"];
-        var heldOut = args.Length == 3 ? HeldOutFixtures.Load(routeChange) : null;
+        var threeWay = routeChange || evaluation;
+        var heldOut = evaluation ? HeldOutFixtures.LoadEvaluation() : args.Length == 3 ? HeldOutFixtures.Load(routeChange) : null;
         var cases = heldOut?.Cases ?? Enum.GetValues<ComparisonScenario>().Select(InvoiceComparisonCase.BuiltIn).ToArray();
-        trace?.Start("offline", heldOut?.Version ?? "development-v1", strategiesPerCase: routeChange ? 3 : 2);
+        trace?.Start("offline", heldOut?.Version ?? "development-v1", strategiesPerCase: threeWay ? 3 : 2);
         Console.WriteLine("Offline comparison with scripted tool choices.");
         var passed = true;
         foreach (var testCase in cases)
         {
             trace?.WriteCase(testCase);
-            var trial = await OfflineComparison.RunAsync(testCase, includeWorkflow: routeChange);
+            var trial = await OfflineComparison.RunAsync(testCase, includeWorkflow: threeWay);
             var expected = heldOut?.Expectations[testCase.Id];
             Console.WriteLine();
             Console.WriteLine(testCase.Title);

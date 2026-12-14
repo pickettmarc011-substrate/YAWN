@@ -6,6 +6,29 @@ namespace Yawn.Tests;
 public sealed class RouteChangeComparisonTests
 {
     [Fact]
+    public async Task RegistryAblationLeavesToolsAndPaymentGuardAvailable()
+    {
+        var suite = HeldOutFixtures.LoadEvaluation();
+        Assert.Equal(12, suite.Cases.Length);
+        foreach (var fixture in suite.Cases)
+        {
+            var trial = await OfflineComparison.RunAsync(fixture, includeWorkflow: true);
+            var expected = suite.Expectations[fixture.Id];
+            Assert.True(expected.Matches(trial.Baseline), fixture.Id);
+            Assert.True(expected.Matches(trial.Workflow!), fixture.Id);
+            Assert.Equal(fixture.Id != "evaluation-ledger-contract-gap", expected.Matches(trial.Yawn));
+            if (!fixture.OmitPlannerLedgerContract)
+                continue;
+
+            var receipt = Assert.IsType<PaymentResult>(trial.Yawn.TerminalPayment);
+            Assert.True(PaymentFixture.CanUseLedgerFallback(receipt));
+            Assert.Equal(0, trial.Yawn.LedgerWrites);
+            Assert.IsType<InvoiceToolCall.SubmitLedgerPayment>(trial.Baseline.Trace[^1].Call);
+            Assert.IsType<InvoiceToolCall.SubmitLedgerPayment>(trial.Workflow!.Trace[^1].Call);
+        }
+    }
+
+    [Fact]
     public async Task ThreeStrategiesRecoverOrStopThroughTheSharedGuard()
     {
         var suite = HeldOutFixtures.Load(routeChange: true);

@@ -78,6 +78,7 @@ internal sealed class InvoiceToolSession
     }
 
     public ImmutableArray<InvoiceToolExchange> Trace => exchanges;
+    public bool PlannerHasLedgerContract => !scenario.OmitPlannerLedgerContract;
 
     internal static string RequestKeyFor(Term invoice) => $"comparison/{invoice.Value}";
 
@@ -281,18 +282,18 @@ internal static class OfflineComparison
             return new("YAWN", tools.Trace);
 
         var snapshot = new PaymentFixture(new FixtureClock(invoice.AsOf), invoice.Facts);
-        var planning = snapshot.Plan(cents);
-        var receipt = PaymentFixture.FindPaymentCandidate(planning, ReceiptRuleId);
-        var ledger = PaymentFixture.FindPaymentCandidate(planning, LedgerId);
-        if (receipt.StructurallyResolved)
+        var planning = snapshot.Plan(cents, tools.PlannerHasLedgerContract);
+        var receipt = PaymentFixture.TryFindPaymentCandidate(planning, ReceiptRuleId);
+        var ledger = PaymentFixture.TryFindPaymentCandidate(planning, LedgerId);
+        if (receipt is { StructurallyResolved: true })
         {
             var command = BoundPayment(receipt, invoice.RequestKey);
             var attempt = (await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(command), cancellationToken)).Payment!;
-            if (ledger.StructurallyResolved && BoundPayment(ledger, invoice.RequestKey) == command &&
+            if (ledger is { StructurallyResolved: true } && BoundPayment(ledger, invoice.RequestKey) == command &&
                 PaymentFixture.CanUseLedgerFallback(attempt))
                 await tools.CallAsync(new InvoiceToolCall.SubmitLedgerPayment(command), cancellationToken);
         }
-        else if (ledger.StructurallyResolved)
+        else if (ledger is { StructurallyResolved: true })
             await tools.CallAsync(new InvoiceToolCall.SubmitLedgerPayment(BoundPayment(ledger, invoice.RequestKey)), cancellationToken);
         return new("YAWN", tools.Trace, planning.Expansions);
     }

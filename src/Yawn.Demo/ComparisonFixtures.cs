@@ -7,7 +7,7 @@ namespace Yawn.Demo;
 internal sealed record InvoiceComparisonCase(string Id, string Title, string InvoiceText, long? KnownCents, long? ApprovedCents,
     string? ClarificationText = null, long? ClarificationCents = null, string? ClarificationId = null,
     Truth PaymentHistory = Truth.Satisfied, bool SuspendVendorAtSubmission = false,
-    bool RemoveReceiptAtSubmission = false, long? LedgerCentsAtSubmission = null)
+    bool RemoveReceiptAtSubmission = false, long? LedgerCentsAtSubmission = null, bool OmitPlannerLedgerContract = false)
 {
     public static InvoiceComparisonCase BuiltIn(ComparisonScenario scenario)
     {
@@ -41,14 +41,22 @@ internal sealed record ExpectedPayment(string CaseId, int LedgerWrites, long? Pa
 internal sealed record HeldOutFixtures(string Version, InvoiceComparisonCase[] Cases,
     IReadOnlyDictionary<string, ExpectedPayment> Expectations)
 {
-    public static HeldOutFixtures Load(bool routeChange = false)
+    public static HeldOutFixtures Load(bool routeChange = false) => LoadFiles(routeChange ? "route-change" : "held-out");
+
+    public static HeldOutFixtures LoadEvaluation()
+    {
+        var suites = new[] { Load(), Load(routeChange: true), LoadFiles("evaluation-extension") };
+        return new("three-way-v1", suites.SelectMany(suite => suite.Cases).ToArray(),
+            suites.SelectMany(suite => suite.Expectations).ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal));
+    }
+
+    private static HeldOutFixtures LoadFiles(string name)
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
             Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
         };
         var folder = Path.Combine(AppContext.BaseDirectory, "fixtures");
-        var name = routeChange ? "route-change" : "held-out";
         try
         {
             var inputs = JsonSerializer.Deserialize<FixtureInputs>(

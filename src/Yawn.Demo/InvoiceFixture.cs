@@ -46,7 +46,7 @@ internal sealed class InvoiceFixture
 
     public InvoiceFixture(bool missingReceipt, TimeProvider? clock = null,
         IEnumerable<Observation>? additionalEvidence = null, Observation? ledgerMatch = null,
-        bool includeComposite = false)
+        bool includeComposite = false, bool includeLedgerContract = true)
     {
         var composition = includeComposite ? new ReceiptReviewComposition(ReceiptComposite, VendorCheck, ReceiptRule) : null;
         CapabilityContract[] capabilities =
@@ -70,7 +70,8 @@ internal sealed class InvoiceFixture
                 new("PaymentAmount", [new("invoice", Invoice), new("amount", AmountType)]),
                 new("Paid", [new("invoice", Invoice)])
             ],
-            composition is null ? capabilities : [.. capabilities, ReceiptComposite],
+            (composition is null ? capabilities : [.. capabilities, ReceiptComposite])
+                .Where(contract => includeLedgerContract || contract.Id != LedgerId),
             [ReceiptRule]);
 
         var store = new EvidenceStore(registry);

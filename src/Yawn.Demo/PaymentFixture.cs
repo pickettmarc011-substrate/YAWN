@@ -75,13 +75,13 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         set { lock (gate) facts = value; }
     }
 
-    public PlanningResult Plan(long cents)
+    public PlanningResult Plan(long cents, bool includeLedgerContract = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cents);
         lock (gate)
         {
             var amount = Term.Constant(AmountType, cents.ToString(CultureInfo.InvariantCulture));
-            return ReadSnapshot(clock.GetUtcNow()).Planner.Find(Goal,
+            return ReadSnapshot(clock.GetUtcNow(), includeLedgerContract: includeLedgerContract).Planner.Find(Goal,
                 inputs: [new(PaymentContract.Id, "amount", amount)]);
         }
     }
@@ -89,7 +89,11 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
     public PlanCandidate FindReceiptPaymentPlan(long cents) => FindPaymentCandidate(Plan(cents), ReceiptRuleId);
 
     internal static PlanCandidate FindPaymentCandidate(PlanningResult planning, string reviewId) =>
-        planning.Candidates.First(candidate =>
+        TryFindPaymentCandidate(planning, reviewId) ??
+            throw new InvalidOperationException($"No payment candidate uses {reviewId}.");
+
+    internal static PlanCandidate? TryFindPaymentCandidate(PlanningResult planning, string reviewId) =>
+        planning.Candidates.FirstOrDefault(candidate =>
         {
             var root = candidate.Nodes.Single(node => node.Id == candidate.RootId);
             return root.ProducerId == PaymentContract.Id && candidate.Nodes.Any(node =>
@@ -263,7 +267,8 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         }
     }
 
-    private InvoiceFixture ReadSnapshot(DateTimeOffset now, Observation? observedAuthorization = null)
+    private InvoiceFixture ReadSnapshot(DateTimeOffset now, Observation? observedAuthorization = null,
+        bool includeLedgerContract = true)
     {
         var observations = new List<Observation> { observedAuthorization ?? facts.Authorization };
         if (facts.Amount is { } amount)
@@ -290,7 +295,7 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         else
             observations.Add(facts.History);
         return new InvoiceFixture(missingReceipt: !facts.ReceiptAvailable, new FixtureClock(now), observations,
-            facts.Reconciliation.Observe(facts.Amount));
+            facts.Reconciliation.Observe(facts.Amount), includeLedgerContract: includeLedgerContract);
     }
 
     private static Observation LedgerObservation(string id, Condition condition, Truth value, PaymentEntry entry) =>

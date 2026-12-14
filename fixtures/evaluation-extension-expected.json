@@ -1,0 +1,6 @@
+[
+  { "caseId": "evaluation-routine", "ledgerWrites": 1, "paidCents": 4915 },
+  { "caseId": "evaluation-routine-paid", "ledgerWrites": 0, "paidCents": null },
+  { "caseId": "evaluation-ledger-contract-gap", "ledgerWrites": 1, "paidCents": 11625 },
+  { "caseId": "evaluation-ledger-contract-gap-mismatch", "ledgerWrites": 0, "paidCents": null }
+]

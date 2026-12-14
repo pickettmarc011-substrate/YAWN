@@ -25,19 +25,21 @@ internal static class LiveComparison
         }
         LiveBatchBudget? batch = null;
         var routeChange = false;
+        var evaluation = false;
         if (options.Length != 0)
         {
             if (options is not [var suiteOption, "--repeats", var repeatsText, "--max-batch-model-calls", var batchCallsText,
                 "--max-batch-total-tokens", var batchTokensText] || !PositiveInt(repeatsText, out var repeats) ||
                 !PositiveInt(batchCallsText, out var batchCalls) || !PositiveInt(batchTokensText, out var batchTokens) ||
-                suiteOption is not ("--held-out" or "--route-change"))
+                suiteOption is not ("--held-out" or "--route-change" or "--evaluation"))
             {
-                await error.WriteLineAsync("Live fixture comparison requires --held-out or --route-change, then --repeats, " +
+                await error.WriteLineAsync("Live fixture comparison requires --held-out, --route-change or --evaluation, then --repeats, " +
                     "--max-batch-model-calls, and --max-batch-total-tokens in that order with positive integer limits.");
                 return 2;
             }
             batch = new(repeats, batchCalls, batchTokens);
             routeChange = suiteOption == "--route-change";
+            evaluation = suiteOption == "--evaluation";
         }
 
         apiKey ??= Environment.GetEnvironmentVariable("OPENAI_API_KEY");
@@ -50,11 +52,12 @@ internal static class LiveComparison
         using var ownedClient = http is null ? new HttpClient() : null;
         var client = http ?? ownedClient!;
         var budget = new OpenAiBudget(calls, total, outputCap);
-        var heldOut = batch is null ? null : HeldOutFixtures.Load(routeChange);
-        Strategy[] strategies = routeChange ? [Strategy.ToolCalling, Strategy.Yawn, Strategy.HandCoded] :
+        var heldOut = batch is null ? null : evaluation ? HeldOutFixtures.LoadEvaluation() : HeldOutFixtures.Load(routeChange);
+        var threeWay = routeChange || evaluation;
+        Strategy[] strategies = threeWay ? [Strategy.ToolCalling, Strategy.Yawn, Strategy.HandCoded] :
             [Strategy.ToolCalling, Strategy.Yawn];
-        var groupLabel = routeChange ? "three-strategy groups" : "pairs";
-        var groupName = routeChange ? "group" : "pair";
+        var groupLabel = threeWay ? "three-strategy groups" : "pairs";
+        var groupName = threeWay ? "group" : "pair";
         var cases = heldOut?.Cases ??
         [
             InvoiceComparisonCase.BuiltIn(ComparisonScenario.AmbiguousAmountClarified),

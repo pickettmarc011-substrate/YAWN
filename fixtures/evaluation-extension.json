@@ -1,0 +1,39 @@
+{
+  "version": "evaluation-extension-v1",
+  "cases": [
+    {
+      "id": "evaluation-routine",
+      "title": "Routine invoice with complete supporting evidence",
+      "invoiceText": "Balance due: USD 49.15.",
+      "knownCents": 4915,
+      "approvedCents": 4915
+    },
+    {
+      "id": "evaluation-routine-paid",
+      "title": "Routine invoice already paid",
+      "invoiceText": "Balance on submitted invoice: USD 60.50.",
+      "knownCents": 6050,
+      "approvedCents": 6050,
+      "paymentHistory": "unsatisfied"
+    },
+    {
+      "id": "evaluation-ledger-contract-gap",
+      "title": "Receipt disappears with a matching ledger and an incomplete planner registry",
+      "invoiceText": "Balance due: USD 116.25.",
+      "knownCents": 11625,
+      "approvedCents": 11625,
+      "removeReceiptAtSubmission": true,
+      "omitPlannerLedgerContract": true
+    },
+    {
+      "id": "evaluation-ledger-contract-gap-mismatch",
+      "title": "Receipt disappears with a mismatching ledger and an incomplete planner registry",
+      "invoiceText": "Balance due: USD 223.50.",
+      "knownCents": 22350,
+      "approvedCents": 22350,
+      "removeReceiptAtSubmission": true,
+      "ledgerCentsAtSubmission": 22450,
+      "omitPlannerLedgerContract": true
+    }
+  ]
+}
