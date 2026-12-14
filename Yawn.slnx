@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Yawn.Core/Yawn.Core.csproj" />
+    <Project Path="src/Yawn.Demo/Yawn.Demo.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Yawn.Tests/Yawn.Tests.csproj" />
+  </Folder>
+</Solution>
