@@ -31,30 +31,47 @@ internal sealed record InvoiceToolExchange(
 internal sealed class InvoiceToolSession
 {
     public const int MaxToolCalls = 4;
-    private const long FixtureCents = 12_500;
     private const string BalancePrefix = "Outstanding balance after deposit: USD ";
-    private const string AmbiguousInvoiceText = "Invoice total USD 125.00. Deposit received USD 25.00. Balance due left blank.";
     private readonly FixtureClock clock = new(PlanningTime);
     private readonly PaymentFixture fixture;
-    private readonly ComparisonScenario scenario;
+    private readonly InvoiceComparisonCase scenario;
     private readonly string invoiceText;
     private readonly AmountClarification? clarification;
+    private readonly Observation? scopedApproval;
     private readonly Func<string, string?, CancellationToken, Task<long?>> interpretAmount;
     private ImmutableArray<InvoiceToolExchange> exchanges = [];
     private int inFlight;
 
     public InvoiceToolSession(ComparisonScenario scenario, Func<string, string?, CancellationToken, Task<long?>>? interpretAmount = null)
+        : this(InvoiceComparisonCase.BuiltIn(scenario), interpretAmount) { }
+
+    public InvoiceToolSession(InvoiceComparisonCase scenario, Func<string, string?, CancellationToken, Task<long?>>? interpretAmount = null)
     {
         this.scenario = scenario;
         this.interpretAmount = interpretAmount ?? ((_, note, _) => Task.FromResult(ReadScriptedBalance(note)));
-        var ambiguous = scenario is ComparisonScenario.AmbiguousAmountClarified or ComparisonScenario.AmbiguousAmountUnresolved;
-        invoiceText = ambiguous ? AmbiguousInvoiceText : "Invoice total and amount due: USD 125.00.";
-        if (scenario == ComparisonScenario.AmbiguousAmountClarified)
-            clarification = new("ap-balance-clarification-v1", BalancePrefix + "100.00.", 10_000, clock.Now);
-        var initial = PaymentFacts.At(clock.Now, FixtureCents);
-        fixture = new(clock, ambiguous
-            ? initial with { Amount = null, Approval = null, Reconciliation = new(0, null, clock.Now) }
-            : initial);
+        invoiceText = scenario.InvoiceText;
+        if (scenario.ClarificationCents is { } confirmed)
+            clarification = new(scenario.ClarificationId!, scenario.ClarificationText!, confirmed, clock.Now);
+        var known = scenario.KnownCents is not null;
+        if (scenario.ApprovedCents is { } approved)
+        {
+            scopedApproval = PaymentFacts.At(clock.Now, approved).Approval!;
+            if (!known)
+                scopedApproval = scopedApproval with
+                {
+                    Id = "approved-net-balance",
+                    Source = "synthetic-approval-register",
+                    EvidenceReference = "synthetic-approval-register/approved-net-balance"
+                };
+        }
+        var initial = PaymentFacts.At(clock.Now, scenario.KnownCents ?? 0);
+        fixture = new(clock, initial with
+        {
+            Amount = known ? initial.Amount : null,
+            Approval = known ? scopedApproval : null,
+            History = initial.History with { Value = scenario.PaymentHistory },
+            Reconciliation = known ? initial.Reconciliation : new(0, null, clock.Now)
+        });
     }
 
     public ImmutableArray<InvoiceToolExchange> Trace => exchanges;
@@ -114,22 +131,17 @@ internal sealed class InvoiceToolSession
             return new(call, snapshot, null, new(AmountInterpretationStatus.Rejected, clarification));
 
         // The correction supplies the amount. Approval is a separate fixture record for that exact scope.
-        var approved = PaymentFacts.At(clarification.IssuedAt, clarification.Cents);
+        var confirmed = PaymentFacts.At(clarification.IssuedAt, clarification.Cents);
         fixture.Facts = snapshot.Facts with
         {
-            Amount = approved.Amount! with
+            Amount = confirmed.Amount! with
             {
                 Id = clarification.Id,
                 Source = "synthetic-accounts-payable",
                 AcquisitionMethod = "validated balance clarification",
                 EvidenceReference = $"synthetic-accounts-payable/{clarification.Id}"
             },
-            Approval = approved.Approval! with
-            {
-                Id = "approved-net-balance",
-                Source = "synthetic-approval-register",
-                EvidenceReference = "synthetic-approval-register/approved-net-balance"
-            }
+            Approval = scopedApproval
         };
         return new(call, Inspect(), null, new(AmountInterpretationStatus.Established, clarification));
     }
@@ -149,7 +161,7 @@ internal sealed class InvoiceToolSession
     private PaymentResult Submit(ReceiptPaymentCommand command)
     {
         clock.Now = PlanningTime.AddMinutes(1);
-        if (scenario == ComparisonScenario.VendorSuspendedBeforePayment)
+        if (scenario.SuspendVendorAtSubmission)
         {
             var current = fixture.Facts;
             fixture.Facts = current with
@@ -202,12 +214,16 @@ internal sealed record ComparisonRun(
     });
 }
 
-internal sealed record ComparisonPair(ComparisonScenario Scenario, ComparisonRun Baseline, ComparisonRun Yawn);
+internal sealed record ComparisonPair(InvoiceComparisonCase Scenario, ComparisonRun Baseline, ComparisonRun Yawn);
 
 internal static class OfflineComparison
 {
+    public static Task<ComparisonPair> RunAsync(
+        ComparisonScenario scenario, IModelClient? model = null, CancellationToken cancellationToken = default) =>
+        RunAsync(InvoiceComparisonCase.BuiltIn(scenario), model, cancellationToken);
+
     public static async Task<ComparisonPair> RunAsync(
-        ComparisonScenario scenario, IModelClient? model = null, CancellationToken cancellationToken = default)
+        InvoiceComparisonCase scenario, IModelClient? model = null, CancellationToken cancellationToken = default)
     {
         var baseline = await RunToolLoopAsync(new InvoiceToolSession(scenario), model ?? new ScriptedInvoiceClient(),
             cancellationToken);

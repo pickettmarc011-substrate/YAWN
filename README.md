@@ -176,6 +176,31 @@ describes the interpretation response format.
 The [first live pilot](docs/first-live-pilot.md) records the code revision,
 protocol, budgets, and observed results.
 
+### Trace export and held-out cases
+
+```sh
+dotnet run --project src/Yawn.Demo -- compare --offline --held-out --trace held-out.jsonl
+```
+
+The small `held-out-v1` suite was authored after the first pilot. It covers
+a new clarified balance, an unresolved balance, inconclusive payment history,
+approval for a different amount, and suspension at submission. Inputs and
+expected outcomes live in separate fixture files. The comparison runner checks
+whether each strategy reached the expected goal state and wrote exactly the
+allowed payment amount. It reports each terminal decision separately, including
+when one strategy abstains sooner. The cases are reserved from the pilot and
+available in the repository for inspection.
+
+Append `--trace` and a new output path to either comparison command to write
+JSONL. The file records the build revision, fixture and prompt fingerprints,
+versioned payment and receipt policies, tool inputs and evidence, and each
+result. Live exports also record reported usage per generation and its requested
+purpose: tool selection, interpretation, or final reporting. The console prints
+those subtotals. A failed generation without reported usage is marked as such.
+The classification describes the purpose of the request and cannot identify
+individual reasoning tokens. Raw model responses and API credentials stay out
+of the export. Build from a clean commit when collecting research results.
+
 ## Semantics and implementation decisions
 
 - The C# registry validates predicate signatures, nominal types, and binding

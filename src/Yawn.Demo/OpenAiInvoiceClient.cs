@@ -3,7 +3,7 @@ namespace Yawn.Demo;
 // One instance holds one tool-calling transcript. Its interpreter shares the same session budget.
 internal sealed class OpenAiInvoiceClient(OpenAiResponseSession session) : IModelClient
 {
-    private const string Instructions = """
+    internal const string Instructions = """
         Work only on the synthetic YAWN invoice. Use the inspection and payment tools to pursue Paid(INV-1042).
         Base tool arguments on the evidence returned by tools. The payment tool enforces receipt review, current
         authorization, approval for the vendor and amount, an established amount, and a known unpaid status.
@@ -67,7 +67,14 @@ internal sealed class OpenAiInvoiceClient(OpenAiResponseSession session) : IMode
             ["tools"] = InvoiceToolWire.Tools,
             ["parallel_tool_calls"] = false
         };
-        var output = await session.GenerateAsync(request, preserveReasoning: true, cancellationToken);
+        var purpose = trace.LastOrDefault() switch
+        {
+            { Payment.Outcome: not PaymentOutcome.AwaitingApproval } => ModelPurpose.FinalReport,
+            { Interpretation.Status: AmountInterpretationStatus.NeedsClarification or AmountInterpretationStatus.Rejected }
+                => ModelPurpose.FinalReport,
+            _ => ModelPurpose.ToolSelection
+        };
+        var output = await session.GenerateAsync(request, purpose, preserveReasoning: true, cancellationToken);
         (string Id, InvoiceToolCall Call)? chosen = null;
         foreach (var item in output.EnumerateArray())
         {

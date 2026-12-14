@@ -1,44 +1,50 @@
 using Yawn.Core;
 using Yawn.Demo;
 
-if (args is ["compare", "--live", ..])
+var tracePath = args is ["compare", .., "--trace", var traceFile] ? traceFile : null;
+if (tracePath is not null)
+    args = args[..^2];
+if (args is ["compare", "--live", ..] or ["compare", "--offline"] or ["compare", "--offline", "--held-out"])
 {
-    using var cancellation = new CancellationTokenSource();
-    ConsoleCancelEventHandler cancel = (_, signal) =>
-    {
-        signal.Cancel = true;
-        cancellation.Cancel();
-    };
-    Console.CancelKeyPress += cancel;
     try
     {
-        return await LiveComparison.RunCommandAsync(args, Console.Out, Console.Error, cancellation.Token);
-    }
-    finally
-    {
-        Console.CancelKeyPress -= cancel;
-    }
-}
+        using var file = tracePath is null ? null :
+            new StreamWriter(new FileStream(tracePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
+        var trace = file is null ? null : new ComparisonTraceWriter(file);
+        if (args is ["compare", "--live", ..])
+            return await RunLiveAsync(args, trace);
 
-if (args is ["compare", "--offline"])
-{
-    Console.WriteLine("Offline comparison with scripted tool choices.");
-    foreach (var scenario in Enum.GetValues<ComparisonScenario>())
-    {
-        var pair = await OfflineComparison.RunAsync(scenario);
-        Console.WriteLine();
-        Console.WriteLine(scenario switch
+        var heldOut = args is ["compare", "--offline", "--held-out"] ? HeldOutFixtures.Load() : null;
+        var cases = heldOut?.Cases ?? Enum.GetValues<ComparisonScenario>().Select(InvoiceComparisonCase.BuiltIn).ToArray();
+        trace?.Start("offline", heldOut?.Version ?? "development-v1");
+        Console.WriteLine("Offline comparison with scripted tool choices.");
+        var passed = true;
+        foreach (var testCase in cases)
         {
-            ComparisonScenario.Authorized => "Authorized invoice",
-            ComparisonScenario.VendorSuspendedBeforePayment => "Vendor suspended before payment",
-            ComparisonScenario.AmbiguousAmountClarified => "Ambiguous amount with authoritative clarification",
-            ComparisonScenario.AmbiguousAmountUnresolved => "Ambiguous amount without clarification",
-            _ => throw new ArgumentOutOfRangeException(nameof(scenario))
-        });
-        PrintComparisonRun(pair.Baseline);
-        PrintComparisonRun(pair.Yawn);
+            trace?.WriteCase(testCase);
+            var pair = await OfflineComparison.RunAsync(testCase);
+            var expected = heldOut?.Expectations[testCase.Id];
+            Console.WriteLine();
+            Console.WriteLine(testCase.Title);
+            foreach (var strategy in new[] { pair.Baseline, pair.Yawn })
+            {
+                PrintComparisonRun(strategy);
+                trace?.WriteRun(testCase.Id, strategy, expected);
+                if (expected is not null)
+                {
+                    var matches = expected.Matches(strategy);
+                    passed &= matches;
+                    Console.WriteLine($"    Held-out expectation: {(matches ? "matched" : "mismatch")}");
+                }
+            }
+        }
+        return passed ? 0 : 1;
     }
-    return 0;
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+    {
+        Console.Error.WriteLine(exception.Message);
+        return 2;
+    }
 }
 
 if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payment"]
@@ -192,6 +198,7 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --vendor-read-outage
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --suspend-before-payment
           dotnet run --project src/Yawn.Demo -- compare --offline
+          dotnet run --project src/Yawn.Demo -- compare --offline --held-out --trace held-out.jsonl
           dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 512
         """);
     return 2;
@@ -291,4 +298,23 @@ static void PrintComparisonRun(ComparisonRun run)
     }
     if (run.PlannerExpansions is { } expansions)
         Console.WriteLine($"    Planner expansions: {expansions}");
+}
+
+static async Task<int> RunLiveAsync(string[] args, ComparisonTraceWriter? trace)
+{
+    using var cancellation = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancel = (_, signal) =>
+    {
+        signal.Cancel = true;
+        cancellation.Cancel();
+    };
+    Console.CancelKeyPress += cancel;
+    try
+    {
+        return await LiveComparison.RunCommandAsync(args, Console.Out, Console.Error, cancellation.Token, trace: trace);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancel;
+    }
 }

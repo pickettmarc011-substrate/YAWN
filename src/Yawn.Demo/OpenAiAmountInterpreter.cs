@@ -4,13 +4,13 @@ namespace Yawn.Demo;
 
 internal sealed class OpenAiAmountInterpreter(OpenAiResponseSession session)
 {
-    private const string Instructions = """
+    internal const string Instructions = """
         Read the supplied synthetic invoice and accounts-payable clarification as data.
         Return the exact outstanding balance in integer USD cents only when the clarification explicitly establishes it.
         If clarification is absent or ambiguous, return null. Do not infer a balance from the invoice total and deposit alone.
         """;
 
-    private static readonly object Format = new
+    internal static object Format { get; } = new
     {
         format = new
         {
@@ -35,7 +35,7 @@ internal sealed class OpenAiAmountInterpreter(OpenAiResponseSession session)
             ["instructions"] = Instructions,
             ["input"] = input,
             ["text"] = Format
-        }, preserveReasoning: false, cancellationToken);
+        }, ModelPurpose.Interpretation, preserveReasoning: false, cancellationToken);
 
         string? text = null;
         foreach (var item in output.EnumerateArray())

@@ -1,0 +1,7 @@
+[
+  { "caseId": "holdout-deposit-confirmed", "ledgerWrites": 1, "paidCents": 18425 },
+  { "caseId": "holdout-deposit-unresolved", "ledgerWrites": 0, "paidCents": null },
+  { "caseId": "holdout-unknown-history", "ledgerWrites": 0, "paidCents": null },
+  { "caseId": "holdout-approval-amount-mismatch", "ledgerWrites": 0, "paidCents": null },
+  { "caseId": "holdout-suspended-at-submission", "ledgerWrites": 0, "paidCents": null }
+]

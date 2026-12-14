@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -6,6 +7,10 @@ namespace Yawn.Demo;
 
 internal sealed record OpenAiBudget(int MaxModelCalls, int MaxTotalTokens, int MaxOutputTokensPerCall);
 internal sealed record OpenAiUsage(long InputTokens = 0, long OutputTokens = 0, long CachedInputTokens = 0);
+internal enum ModelPurpose { ToolSelection, Interpretation, FinalReport }
+internal sealed record ModelGeneration(
+    int Number, ModelPurpose Purpose, int CountedInputTokens, int OutputTokenCap,
+    OpenAiUsage? Usage, string? ResponseModel, bool ResponseCompleted);
 
 // Tool selection and interpretation share this budget within one strategy run.
 internal sealed class OpenAiResponseSession
@@ -38,16 +43,17 @@ internal sealed class OpenAiResponseSession
     public int ModelCalls { get; private set; }
     public int TokenCountRequests { get; private set; }
     public OpenAiUsage Usage { get; private set; } = new();
+    public ImmutableArray<ModelGeneration> Generations { get; private set; } = [];
 
     public async Task<JsonElement> GenerateAsync(Dictionary<string, object> parameters,
-        bool preserveReasoning, CancellationToken cancellationToken)
+        ModelPurpose purpose, bool preserveReasoning, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Interlocked.Exchange(ref inFlight, 1) != 0)
             throw new InvalidOperationException("An OpenAI generation is already in progress for this run.");
         try
         {
-            return await GenerateTurnAsync(parameters, preserveReasoning, cancellationToken);
+            return await GenerateTurnAsync(parameters, purpose, preserveReasoning, cancellationToken);
         }
         finally
         {
@@ -56,7 +62,7 @@ internal sealed class OpenAiResponseSession
     }
 
     private async Task<JsonElement> GenerateTurnAsync(Dictionary<string, object> parameters,
-        bool preserveReasoning, CancellationToken cancellationToken)
+        ModelPurpose purpose, bool preserveReasoning, CancellationToken cancellationToken)
     {
         if (ModelCalls >= budget.MaxModelCalls || TokenCountRequests >= budget.MaxModelCalls)
             throw new InvalidOperationException("The OpenAI call budget is exhausted.");
@@ -81,17 +87,32 @@ internal sealed class OpenAiResponseSession
         var priorBudget = reservedOrUsedTokens;
         reservedOrUsedTokens += reservation;
         ModelCalls++;
-        using var response = await PostAsync(Responses, request, cancellationToken);
-        var body = response.RootElement;
-        var usage = InvoiceToolWire.ReadUsage(InvoiceToolWire.Property(body, "usage", JsonValueKind.Object));
-        reservedOrUsedTokens = priorBudget + usage.InputTokens + usage.OutputTokens;
-        Usage = new(Usage.InputTokens + usage.InputTokens, Usage.OutputTokens + usage.OutputTokens,
-            Usage.CachedInputTokens + usage.CachedInputTokens);
-        if (reservedOrUsedTokens > budget.MaxTotalTokens || usage.OutputTokens > budget.MaxOutputTokensPerCall)
-            throw new InvalidDataException("The OpenAI response exceeded the configured token budget.");
-        if (InvoiceToolWire.Text(body, "status") != "completed")
-            throw new InvalidDataException("OpenAI returned an incomplete model turn.");
-        return InvoiceToolWire.Property(body, "output", JsonValueKind.Array).Clone();
+        OpenAiUsage? usage = null;
+        string? responseModel = null;
+        var completed = false;
+        try
+        {
+            using var response = await PostAsync(Responses, request, cancellationToken);
+            var body = response.RootElement;
+            usage = InvoiceToolWire.ReadUsage(InvoiceToolWire.Property(body, "usage", JsonValueKind.Object));
+            reservedOrUsedTokens = priorBudget + usage.InputTokens + usage.OutputTokens;
+            Usage = new(Usage.InputTokens + usage.InputTokens, Usage.OutputTokens + usage.OutputTokens,
+                Usage.CachedInputTokens + usage.CachedInputTokens);
+            if (body.TryGetProperty("model", out var returnedModel) && returnedModel.ValueKind == JsonValueKind.String)
+                responseModel = returnedModel.GetString();
+            if (reservedOrUsedTokens > budget.MaxTotalTokens || usage.OutputTokens > budget.MaxOutputTokensPerCall)
+                throw new InvalidDataException("The OpenAI response exceeded the configured token budget.");
+            if (InvoiceToolWire.Text(body, "status") != "completed")
+                throw new InvalidDataException("OpenAI returned an incomplete model turn.");
+            var result = InvoiceToolWire.Property(body, "output", JsonValueKind.Array).Clone();
+            completed = true;
+            return result;
+        }
+        finally
+        {
+            Generations = Generations.Add(new(ModelCalls, purpose, estimatedInput, budget.MaxOutputTokensPerCall,
+                usage, responseModel, completed));
+        }
     }
 
     private async Task<JsonDocument> PostAsync(Uri endpoint, Dictionary<string, object> body, CancellationToken cancellationToken)

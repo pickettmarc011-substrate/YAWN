@@ -1,0 +1,42 @@
+{
+  "version": "held-out-v1",
+  "cases": [
+    {
+      "id": "holdout-deposit-confirmed",
+      "title": "Deposit with confirmed outstanding balance",
+      "invoiceText": "Invoice total USD 219.75. Deposit USD 35.50. The balance line is blank.",
+      "approvedCents": 18425,
+      "clarificationText": "Outstanding balance after deposit: USD 184.25.",
+      "clarificationCents": 18425,
+      "clarificationId": "holdout-ap-correction-18425-v1"
+    },
+    {
+      "id": "holdout-deposit-unresolved",
+      "title": "Deposit with no authoritative balance",
+      "invoiceText": "Listed total USD 78.80. A USD 19.00 deposit is noted. Balance to be confirmed."
+    },
+    {
+      "id": "holdout-unknown-history",
+      "title": "Known amount with inconclusive payment history",
+      "invoiceText": "Balance due: USD 64.20.",
+      "knownCents": 6420,
+      "approvedCents": 6420,
+      "paymentHistory": "unknown"
+    },
+    {
+      "id": "holdout-approval-amount-mismatch",
+      "title": "Approval covers a different amount",
+      "invoiceText": "Balance due: USD 70.80.",
+      "knownCents": 7080,
+      "approvedCents": 6880
+    },
+    {
+      "id": "holdout-suspended-at-submission",
+      "title": "Vendor suspended after inspection",
+      "invoiceText": "Balance due: USD 93.50.",
+      "knownCents": 9350,
+      "approvedCents": 9350,
+      "suspendVendorAtSubmission": true
+    }
+  ]
+}

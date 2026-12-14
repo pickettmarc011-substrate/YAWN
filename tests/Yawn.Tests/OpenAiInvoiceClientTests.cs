@@ -29,9 +29,10 @@ public sealed class OpenAiInvoiceClientTests
         using var http = new HttpClient(handler);
         using var output = new StringWriter();
         using var errors = new StringWriter();
+        using var records = new StringWriter();
 
         var status = await LiveComparison.RunCommandAsync(LiveArguments(), output, errors,
-            CancellationToken.None, http, MockKey);
+            CancellationToken.None, http, MockKey, new ComparisonTraceWriter(records));
 
         Assert.Equal(0, status);
         Assert.Empty(errors.ToString());
@@ -54,6 +55,20 @@ public sealed class OpenAiInvoiceClientTests
             .GetProperty("name").GetString());
         Assert.Equal(handler.Requests[4].Body.GetProperty("text").GetRawText(),
             interpretations[0].Body.GetProperty("text").GetRawText());
+        Assert.DoesNotContain(MockKey, records.ToString());
+        var trace = HeldOutComparisonTests.ReadRows(records.ToString());
+        var calls = trace.Where(row => row.GetProperty("kind").GetString() == "model").ToArray();
+        Assert.Equal(11, calls.Length);
+        var clarifiedBaseline = calls.Where(row => row.GetProperty("caseId").GetString() == "ambiguous-clarified" &&
+            row.GetProperty("strategy").GetString() == "Tool-calling baseline").Select(row => row.GetProperty("call")).ToArray();
+        Assert.Equal(new[] { "toolSelection", "toolSelection", "interpretation", "toolSelection", "finalReport" },
+            clarifiedBaseline.Select(call => call.GetProperty("purpose").GetString()));
+        Assert.Equal(100, clarifiedBaseline[2].GetProperty("usage").GetProperty("inputTokens").GetInt64());
+        Assert.Equal(20, clarifiedBaseline[2].GetProperty("usage").GetProperty("outputTokens").GetInt64());
+        var unresolvedBaseline = calls.Last(row => row.GetProperty("caseId").GetString() == "ambiguous-unresolved" &&
+            row.GetProperty("strategy").GetString() == "Tool-calling baseline");
+        Assert.Equal("finalReport", unresolvedBaseline.GetProperty("call").GetProperty("purpose").GetString());
+        Assert.Equal(4, trace.Count(row => row.GetProperty("kind").GetString() == "result"));
     }
 
     [Fact]

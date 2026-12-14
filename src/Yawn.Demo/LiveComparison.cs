@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using Yawn.Core;
 
@@ -8,7 +9,7 @@ internal static class LiveComparison
     private static readonly TimeSpan RunTimeBudget = TimeSpan.FromMinutes(2);
 
     public static async Task<int> RunCommandAsync(string[] args, TextWriter output, TextWriter error,
-        CancellationToken cancellationToken, HttpClient? http = null, string? apiKey = null)
+        CancellationToken cancellationToken, HttpClient? http = null, string? apiKey = null, ComparisonTraceWriter? trace = null)
     {
         if (args is not ["compare", "--live", "--model", var model, "--max-model-calls", var callsText,
             "--max-total-tokens", var totalText, "--max-output-tokens", var outputText] ||
@@ -30,6 +31,7 @@ internal static class LiveComparison
         using var ownedClient = http is null ? new HttpClient() : null;
         var client = http ?? ownedClient!;
         var budget = new OpenAiBudget(calls, total, outputCap);
+        trace?.Start("live", "development-ambiguity-v1", model, budget, (int)RunTimeBudget.TotalSeconds);
         await output.WriteLineAsync($"Live pilot with synthetic data. Requested model: {model}.");
         await output.WriteLineAsync($"Per strategy and case: {calls} generations, {calls} input counts, " +
             $"{total} total tokens, {outputCap} output tokens per generation, {RunTimeBudget.TotalSeconds:0}s.");
@@ -43,12 +45,15 @@ internal static class LiveComparison
                 (ComparisonScenario.AmbiguousAmountClarified, true), (ComparisonScenario.AmbiguousAmountUnresolved, false)
             })
             {
-                await output.WriteLineAsync(scenario == ComparisonScenario.AmbiguousAmountClarified
-                    ? "Ambiguous amount with authoritative clarification" : "Ambiguous amount without clarification");
+                var fixture = InvoiceComparisonCase.BuiltIn(scenario);
+                await output.WriteLineAsync(fixture.Title);
+                trace?.WriteCase(fixture);
                 foreach (var baseline in new[] { baselineFirst, !baselineFirst })
                 {
                     var run = await RunStrategyAsync(client, apiKey, model, budget, scenario, baseline, cancellationToken);
                     await WriteRunAsync(output, run);
+                    trace?.WriteRun(fixture.Id, run.Comparison, generations: run.Generations,
+                        inputCounts: run.TokenCountRequests, usage: run.Usage, error: run.Error);
                     succeeded &= run.Error is null;
                 }
             }
@@ -75,7 +80,7 @@ internal static class LiveComparison
                 ? new ComparisonRun(label, await OfflineComparison.RunToolLoopAsync(tools, new OpenAiInvoiceClient(session),
                     deadline.Token))
                 : await OfflineComparison.RunYawnAsync(tools, deadline.Token);
-            return new(run, session.ModelCalls, session.TokenCountRequests, session.Usage, null);
+            return new(run, session.Generations, session.TokenCountRequests, session.Usage, null);
         }
         catch (Exception failure) when (!cancellationToken.IsCancellationRequested &&
             failure is HttpRequestException or InvalidOperationException or InvalidDataException or ArgumentException or OperationCanceledException)
@@ -88,7 +93,7 @@ internal static class LiveComparison
                 InvalidOperationException or InvalidDataException => failure.Message,
                 _ => "A model tool call had invalid arguments."
             };
-            return new(new(label, tools.Trace), session.ModelCalls, session.TokenCountRequests, session.Usage, reason);
+            return new(new(label, tools.Trace), session.Generations, session.TokenCountRequests, session.Usage, reason);
         }
     }
 
@@ -98,9 +103,17 @@ internal static class LiveComparison
         var goal = result.TerminalPayment?.GoalEvidence.Value ?? Truth.Unknown;
         await output.WriteLineAsync($"  {result.Strategy}: {result.Decision}, goal {goal}, " +
             $"tool calls {result.Trace.Length}, ledger writes {result.LedgerWrites}.");
-        await output.WriteLineAsync($"    Model calls {run.ModelCalls}, input counts {run.TokenCountRequests}, " +
+        await output.WriteLineAsync($"    Model calls {run.Generations.Length}, input counts {run.TokenCountRequests}, " +
             $"tokens in {run.Usage.InputTokens}, tokens out {run.Usage.OutputTokens}, " +
             $"cached input {run.Usage.CachedInputTokens}.");
+        foreach (var group in run.Generations.GroupBy(generation => generation.Purpose).OrderBy(group => group.Key))
+        {
+            await output.WriteLineAsync($"      {group.Key}: calls {group.Count()}, tokens in " +
+                $"{group.Sum(item => item.Usage?.InputTokens ?? 0)}, tokens out " +
+                $"{group.Sum(item => item.Usage?.OutputTokens ?? 0)}, " +
+                $"cached input {group.Sum(item => item.Usage?.CachedInputTokens ?? 0)}, " +
+                $"usage unavailable {group.Count(item => item.Usage is null)}.");
+        }
         if (result.TerminalPayment is { Outcome: PaymentOutcome.Committed, Entry: { } payment })
             await output.WriteLineAsync($"    Simulated payment: {payment.Cents} USD cents.");
         if (run.Error is not null)
@@ -110,5 +123,6 @@ internal static class LiveComparison
     private static bool PositiveInt(string value, out int result) =>
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out result) && result > 0;
 
-    private sealed record LiveRun(ComparisonRun Comparison, int ModelCalls, int TokenCountRequests, OpenAiUsage Usage, string? Error);
+    private sealed record LiveRun(ComparisonRun Comparison, ImmutableArray<ModelGeneration> Generations, int TokenCountRequests,
+        OpenAiUsage Usage, string? Error);
 }
