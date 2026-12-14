@@ -120,6 +120,25 @@ tool calls, ledger writes, and the evidence behind authorization. These
 scripted cases verify the harness. They make no empirical claim about model
 cost, performance, or correctness.
 
+The OpenAI adapter implements the same asynchronous tool-selection interface
+as the script. It uses the Responses API with an explicit model and budget.
+Each generation is preceded by an input-token count. The adapter reserves
+that count plus the configured output cap, then records reported input,
+cached-input, and output usage. Generation attempts and input-count requests
+are each bounded by the configured call limit. A generation with missing
+usage retains its reservation. The adapter accepts one tool call per turn
+and validates tool names and arguments before the shared session can act.
+The submission tool bundles receipt verification and the payment guard.
+
+The adapter is in `Yawn.Demo` alongside the typed tool contracts. This
+keeps the core independent of HTTP and avoids a new project for the initial
+integration. Tests inject a mock transport and credentials. An explicitly
+constructed adapter can read `OPENAI_API_KEY` from the environment. The
+comparison CLI continues to use the offline script.
+[Responses API function calling](https://developers.openai.com/api/docs/guides/function-calling)
+and [token counting](https://developers.openai.com/api/docs/guides/token-counting)
+describe the HTTP protocol used here.
+
 ## Semantics and implementation decisions
 
 - The C# registry validates predicate signatures, nominal types, and binding

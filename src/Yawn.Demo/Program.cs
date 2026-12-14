@@ -6,7 +6,7 @@ if (args is ["compare", "--offline"])
     Console.WriteLine("Offline comparison with scripted tool choices.");
     foreach (var scenario in Enum.GetValues<ComparisonScenario>())
     {
-        var pair = OfflineComparison.Run(scenario);
+        var pair = await OfflineComparison.RunAsync(scenario);
         Console.WriteLine();
         Console.WriteLine(scenario == ComparisonScenario.Authorized ? "Authorized invoice" : "Vendor suspended before payment");
         PrintComparisonRun(pair.Baseline);

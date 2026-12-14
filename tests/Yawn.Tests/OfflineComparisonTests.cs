@@ -8,10 +8,10 @@ public sealed class OfflineComparisonTests
     [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 0)]
-    public void BothStrategiesUseTheSameToolsAndGuardOnIndependentIdenticalFixtures(bool suspend, int writes)
+    public async Task BothStrategiesUseTheSameToolsAndGuardOnIndependentIdenticalFixtures(bool suspend, int writes)
     {
         var scenario = suspend ? ComparisonScenario.VendorSuspendedBeforePayment : ComparisonScenario.Authorized;
-        var pair = OfflineComparison.Run(scenario);
+        var pair = await OfflineComparison.RunAsync(scenario);
         Assert.Null(pair.Baseline.PlannerExpansions);
         Assert.True(pair.Yawn.PlannerExpansions > 0);
         Assert.Equal(pair.Baseline.Trace.Select(exchange => exchange.Call), pair.Yawn.Trace.Select(exchange => exchange.Call));

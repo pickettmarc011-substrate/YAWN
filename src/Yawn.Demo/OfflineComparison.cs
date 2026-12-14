@@ -15,7 +15,7 @@ internal abstract record InvoiceToolCall
 
 internal sealed record InvoiceSnapshot(Term Invoice, Term Vendor, long Cents, DateTimeOffset AsOf, PaymentFacts Facts)
 {
-    public string RequestKey => $"comparison/{Invoice.Value}";
+    public string RequestKey => InvoiceToolSession.RequestKeyFor(Invoice);
     public ReceiptPaymentCommand PaymentCommand() => new(Invoice, Vendor, Cents, RequestKey);
 }
 
@@ -37,6 +37,8 @@ internal sealed class InvoiceToolSession
     }
 
     public ImmutableArray<InvoiceToolExchange> Trace => [.. exchanges];
+
+    internal static string RequestKeyFor(Term invoice) => $"comparison/{invoice.Value}";
 
     public InvoiceToolExchange Call(InvoiceToolCall call)
     {
@@ -76,17 +78,21 @@ internal sealed class InvoiceToolSession
 
 internal interface IModelClient
 {
-    InvoiceToolCall? ChooseTool(IReadOnlyList<InvoiceToolExchange> trace);
+    Task<InvoiceToolCall?> ChooseToolAsync(IReadOnlyList<InvoiceToolExchange> trace, CancellationToken cancellationToken);
 }
 
 internal sealed class ScriptedInvoiceClient : IModelClient
 {
-    public InvoiceToolCall? ChooseTool(IReadOnlyList<InvoiceToolExchange> trace) => trace switch
+    public Task<InvoiceToolCall?> ChooseToolAsync(IReadOnlyList<InvoiceToolExchange> trace, CancellationToken cancellationToken)
     {
-        [] => new InvoiceToolCall.InspectInvoice(),
-        [{ Invoice: { } invoice }] => new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand()),
-        _ => null
-    };
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<InvoiceToolCall?>(trace switch
+        {
+            [] => new InvoiceToolCall.InspectInvoice(),
+            [{ Invoice: { } invoice }] => new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand()),
+            _ => null
+        });
+    }
 }
 
 internal sealed record ComparisonRun(
@@ -100,15 +106,25 @@ internal sealed record ComparisonPair(ComparisonScenario Scenario, ComparisonRun
 
 internal static class OfflineComparison
 {
-    public static ComparisonPair Run(ComparisonScenario scenario) =>
-        new(scenario, RunBaseline(new InvoiceToolSession(scenario), new ScriptedInvoiceClient()),
-            RunYawn(new InvoiceToolSession(scenario)));
-
-    private static ComparisonRun RunBaseline(InvoiceToolSession tools, IModelClient model)
+    public static async Task<ComparisonPair> RunAsync(ComparisonScenario scenario)
     {
-        while (tools.Trace.Length < InvoiceToolSession.MaxToolCalls && model.ChooseTool(tools.Trace) is { } call)
+        var baseline = await RunToolLoopAsync(new InvoiceToolSession(scenario), new ScriptedInvoiceClient(),
+            CancellationToken.None);
+        return new(scenario, new("Scripted baseline", baseline), RunYawn(new InvoiceToolSession(scenario)));
+    }
+
+    internal static async Task<ImmutableArray<InvoiceToolExchange>> RunToolLoopAsync(
+        InvoiceToolSession tools, IModelClient model, CancellationToken cancellationToken)
+    {
+        var trace = tools.Trace;
+        while (trace.Length < InvoiceToolSession.MaxToolCalls &&
+            await model.ChooseToolAsync(trace, cancellationToken) is { } call)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             tools.Call(call);
-        return new("Scripted baseline", tools.Trace);
+            trace = tools.Trace;
+        }
+        return trace;
     }
 
     private static ComparisonRun RunYawn(InvoiceToolSession tools)

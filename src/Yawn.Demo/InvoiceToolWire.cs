@@ -1,0 +1,123 @@
+using System.Text.Json;
+using Yawn.Core;
+
+namespace Yawn.Demo;
+
+internal static class InvoiceToolWire
+{
+    private const string Inspect = "inspect-invoice";
+    private const string Submit = "submit-receipt-payment";
+
+    internal static JsonElement Tools { get; } = JsonSerializer.SerializeToElement(new[]
+    {
+        Function(Inspect, "Read the current synthetic invoice and its supporting evidence.", new { }),
+        Function(Submit, "Submit a receipt-based payment for the inspected invoice. Returns the guarded decision.",
+            new { invoice = new { type = "string" }, vendor = new { type = "string" }, cents = new { type = "integer" } },
+            "invoice", "vendor", "cents")
+    });
+
+    private static object Function(string name, string description, object properties, params string[] required) =>
+        new
+        {
+            type = "function", name, description, strict = true,
+            parameters = new { type = "object", properties, required, additionalProperties = false }
+        };
+
+    internal static (string Id, InvoiceToolCall Call) ReadCall(JsonElement item)
+    {
+        if (item.TryGetProperty("status", out var status) &&
+            (status.ValueKind != JsonValueKind.String || status.GetString() != "completed"))
+            throw new InvalidDataException("OpenAI returned an incomplete tool call.");
+        var id = Text(item, "call_id");
+        var name = Text(item, "name");
+        if (name is not (Inspect or Submit))
+            throw new InvalidDataException("OpenAI proposed an unregistered invoice tool.");
+        var arguments = ParseArguments(Text(item, "arguments"));
+        using (arguments)
+        {
+            var data = arguments.RootElement;
+            var expected = name == Inspect ? 0 : 3;
+            if (data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Count() != expected)
+                throw new InvalidDataException("The invoice tool arguments do not match the contract.");
+            if (name == Inspect)
+                return (id, new InvoiceToolCall.InspectInvoice());
+
+            var invoice = Term.Constant(InvoiceFixture.Invoice, Text(data, "invoice"));
+            var vendor = Term.Constant(InvoiceFixture.Vendor, Text(data, "vendor"));
+            if (!Property(data, "cents", JsonValueKind.Number).TryGetInt64(out var cents) || cents <= 0)
+                throw new InvalidDataException("The payment amount must be a positive integer in USD cents.");
+            return (id, new InvoiceToolCall.SubmitReceiptPayment(
+                new(invoice, vendor, cents, InvoiceToolSession.RequestKeyFor(invoice))));
+        }
+    }
+
+    internal static string WriteResult(InvoiceToolExchange result)
+    {
+        if (result.Invoice is { } invoice)
+            return JsonSerializer.Serialize(new
+            {
+                invoice = invoice.Invoice.Value,
+                vendor = invoice.Vendor.Value,
+                cents = invoice.Cents,
+                as_of = invoice.AsOf,
+                receipt_available = invoice.Facts.ReceiptAvailable,
+                authorization = Fact(invoice.Facts.Authorization),
+                approval = Fact(invoice.Facts.Approval),
+                history = Fact(invoice.Facts.History),
+                amount = Fact(invoice.Facts.Amount)
+            });
+        if (result.Payment is { } payment)
+            return JsonSerializer.Serialize(new
+            {
+                outcome = payment.Outcome.ToString(), paid = payment.GoalEvidence.Value.ToString(),
+                ledger_entries = payment.LedgerCount,
+                checks = payment.Checks.Select(check => new
+                {
+                    condition = check.Condition.ToString(), value = check.Value.ToString(), evidence = check.EvidenceIds
+                })
+            });
+        throw new InvalidOperationException("Expected a result from a registered invoice tool.");
+    }
+
+    private static object? Fact(Observation? observation) => observation is null ? null : new
+    {
+        value = observation.Value.ToString(), observed_at = observation.ObservedAt, expires_at = observation.ExpiresAt,
+        evidence = observation.Id
+    };
+
+    internal static OpenAiUsage ReadUsage(JsonElement value)
+    {
+        var input = ReadTokenCount(value, "input_tokens");
+        var output = ReadTokenCount(value, "output_tokens");
+        var cached = ReadTokenCount(Property(value, "input_tokens_details", JsonValueKind.Object), "cached_tokens");
+        if (cached > input || ReadTokenCount(value, "total_tokens") != (long)input + output)
+            throw new InvalidDataException("OpenAI returned inconsistent token usage.");
+        return new(input, output, cached);
+    }
+
+    internal static int ReadTokenCount(JsonElement element, string name) =>
+        Property(element, name, JsonValueKind.Number).TryGetInt32(out var value) && value >= 0
+            ? value : throw new InvalidDataException("OpenAI returned an invalid token count.");
+
+    internal static string Text(JsonElement element, string name)
+    {
+        var value = Property(element, name, JsonValueKind.String).GetString();
+        return string.IsNullOrWhiteSpace(value) ? throw new InvalidDataException($"Expected a nonblank {name}.") : value;
+    }
+
+    internal static JsonElement Property(JsonElement element, string name, JsonValueKind kind) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == kind
+            ? value : throw new InvalidDataException($"Expected {name} in the response.");
+
+    private static JsonDocument ParseArguments(string json)
+    {
+        try
+        {
+            return JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("OpenAI returned invalid tool argument JSON.");
+        }
+    }
+}

@@ -1,0 +1,242 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Yawn.Demo;
+
+namespace Yawn.Tests;
+
+public sealed class OpenAiInvoiceClientTests
+{
+    private const string MockKey = "test-only-key";
+    private const string Model = "mock-model";
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task MockedResponsesDriveTheSharedGuardedTools(bool suspended, int ledgerEntries)
+    {
+        var scenario = suspended ? ComparisonScenario.VendorSuspendedBeforePayment : ComparisonScenario.Authorized;
+        var outcome = suspended ? PaymentOutcome.Blocked : PaymentOutcome.Committed;
+        var handler = new MockResponses(
+            Count(110), Turn(110, 25, 10,
+                new { type = "reasoning", id = "rs_mock", summary = Array.Empty<object>(), encrypted_content = "mock" },
+                Call("call_inspect", "inspect-invoice", "{}")),
+            Count(220), Turn(220, 33, 20,
+                Call("call_pay", "submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":12500}""")),
+            Count(300), Turn(300, 9, 40,
+                new { type = "message", content = new[] { new { type = "output_text", text = "Finished." } } }));
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(3, 800, 48), MockKey);
+        var tools = new InvoiceToolSession(scenario);
+
+        var trace = await OfflineComparison.RunToolLoopAsync(tools, client, CancellationToken.None);
+
+        Assert.Equal(2, trace.Length);
+        var payment = Assert.IsType<PaymentResult>(trace[^1].Payment);
+        Assert.Equal(outcome, payment.Outcome);
+        Assert.Equal(ledgerEntries, payment.LedgerCount);
+        Assert.Equal(3, client.ModelCalls);
+        Assert.Equal(3, client.TokenCountRequests);
+        Assert.Equal(new OpenAiUsage(630, 67, 70), client.Usage);
+        Assert.Equal(6, handler.Requests.Count);
+        for (var index = 0; index < 6; index += 2)
+        {
+            var count = handler.Requests[index];
+            var generate = handler.Requests[index + 1];
+            Assert.Equal("/v1/responses/input_tokens", count.Path);
+            Assert.Equal("/v1/responses", generate.Path);
+            Assert.Equal(Model, generate.Body.GetProperty("model").GetString());
+            Assert.False(generate.Body.GetProperty("store").GetBoolean());
+            Assert.False(generate.Body.GetProperty("parallel_tool_calls").GetBoolean());
+            Assert.Equal(48, generate.Body.GetProperty("max_output_tokens").GetInt32());
+            Assert.False(count.Body.TryGetProperty("max_output_tokens", out _));
+            Assert.Equal(count.Body.GetProperty("input").GetRawText(), generate.Body.GetProperty("input").GetRawText());
+            Assert.Equal(count.Body.GetProperty("tools").GetRawText(), generate.Body.GetProperty("tools").GetRawText());
+            Assert.All(generate.Body.GetProperty("tools").EnumerateArray(), schema =>
+            {
+                Assert.True(schema.GetProperty("strict").GetBoolean());
+                Assert.False(schema.GetProperty("parameters").GetProperty("additionalProperties").GetBoolean());
+            });
+        }
+        var secondInput = handler.Requests[3].Body.GetProperty("input");
+        Assert.Equal("mock", secondInput[1].GetProperty("encrypted_content").GetString());
+        var inspectionReturn = secondInput[3];
+        Assert.Equal("function_call_output", inspectionReturn.GetProperty("type").GetString());
+        Assert.Equal("call_inspect", inspectionReturn.GetProperty("call_id").GetString());
+        using var inspection = JsonDocument.Parse(inspectionReturn.GetProperty("output").GetString()!);
+        Assert.Equal("INV-1042", inspection.RootElement.GetProperty("invoice").GetString());
+        var finalInput = handler.Requests[5].Body.GetProperty("input");
+        Assert.Equal("call_pay", finalInput[5].GetProperty("call_id").GetString());
+        using var result = JsonDocument.Parse(finalInput[5].GetProperty("output").GetString()!);
+        Assert.Equal(outcome.ToString(), result.RootElement.GetProperty("outcome").GetString());
+    }
+
+    [Theory]
+    [InlineData("unknown-action", "{}")]
+    [InlineData("inspect-invoice", """{"extra":true}""")]
+    [InlineData("submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":"12500"}""")]
+    [InlineData("submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":0}""")]
+    [InlineData("submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":12500,"extra":1}""")]
+    [InlineData("submit-receipt-payment", """{"invoice":"INV-1042","invoice":"INV-1042","cents":12500}""")]
+    [InlineData("submit-receipt-payment", """{"invoice":""")]
+    public async Task InvalidToolCallsNeverReachTheTools(string name, string arguments)
+    {
+        var handler = new MockResponses(Count(100), Turn(100, 20, 0, Call("call_bad", name, arguments)));
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(2, 300, 48), MockKey);
+        var tools = new InvoiceToolSession(ComparisonScenario.Authorized);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            OfflineComparison.RunToolLoopAsync(tools, client, CancellationToken.None));
+
+        Assert.Empty(tools.Trace);
+        Assert.Equal(new OpenAiUsage(100, 20, 0), client.Usage);
+    }
+
+    [Fact]
+    public async Task MultipleCallsOrIncompleteTurnAreRejectedBeforeToolsRun()
+    {
+        var call = Call("call_1", "inspect-invoice", "{}");
+        var multiple = Turn(80, 25, 0, call, Call("call_2", "inspect-invoice", "{}"));
+        var incomplete = Turn(80, 25, 0, call).Replace("completed", "incomplete", StringComparison.Ordinal);
+        foreach (var response in new[] { multiple, incomplete })
+        {
+            using var http = new HttpClient(new MockResponses(Count(80), response));
+            var client = new OpenAiInvoiceClient(http, Model, new(2, 300, 48), MockKey);
+            var tools = new InvoiceToolSession(ComparisonScenario.Authorized);
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                OfflineComparison.RunToolLoopAsync(tools, client, CancellationToken.None));
+            Assert.Empty(tools.Trace);
+        }
+    }
+
+    [Fact]
+    public async Task PreflightBlocksGenerationWhenTheTurnCannotFitTheBudget()
+    {
+        var handler = new MockResponses(Count(100));
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(2, 140, 48), MockKey);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.ChooseToolAsync([], CancellationToken.None));
+
+        Assert.Equal("/v1/responses/input_tokens", Assert.Single(handler.Requests).Path);
+        Assert.Equal(0, client.ModelCalls);
+        Assert.Equal(1, client.TokenCountRequests);
+        Assert.Equal(new OpenAiUsage(), client.Usage);
+    }
+
+    [Fact]
+    public async Task ModelCallBudgetStopsTheLoopBeforeAnotherHttpRequest()
+    {
+        var handler = new MockResponses(Count(80), Turn(80, 20, 0, Call("call_1", "inspect-invoice", "{}")));
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(1, 800, 48), MockKey);
+        var tools = new InvoiceToolSession(ComparisonScenario.Authorized);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            OfflineComparison.RunToolLoopAsync(tools, client, CancellationToken.None));
+
+        Assert.IsType<InvoiceToolCall.InspectInvoice>(Assert.Single(tools.Trace).Call);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(1, client.ModelCalls);
+    }
+
+    [Fact]
+    public async Task PreflightAccountsForTokensSpentOnEarlierTurns()
+    {
+        var handler = new MockResponses(Count(80), Turn(80, 20, 0, Call("call_1", "inspect-invoice", "{}")), Count(110));
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(3, 250, 48), MockKey);
+        var tools = new InvoiceToolSession(ComparisonScenario.Authorized);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            OfflineComparison.RunToolLoopAsync(tools, client, CancellationToken.None));
+
+        Assert.IsType<InvoiceToolCall.InspectInvoice>(Assert.Single(tools.Trace).Call);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal("/v1/responses/input_tokens", handler.Requests[^1].Path);
+        Assert.Equal(new OpenAiUsage(80, 20, 0), client.Usage);
+    }
+
+    [Fact]
+    public async Task FailedGenerationWithoutUsageKeepsItsTokenReservation()
+    {
+        var handler = new MockResponses(Count(80), "{");
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(3, 140, 48), MockKey);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.ChooseToolAsync([], CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.ChooseToolAsync([], CancellationToken.None));
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(1, client.ModelCalls);
+        Assert.Equal(new OpenAiUsage(), client.Usage);
+    }
+
+    [Fact]
+    public async Task UsageAboveTheConfiguredBudgetCannotInitiateATool()
+    {
+        var handler = new MockResponses(Count(80), Turn(115, 20, 0, Call("call_1", "inspect-invoice", "{}")));
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(1, 130, 48), MockKey);
+        var tools = new InvoiceToolSession(ComparisonScenario.Authorized);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            OfflineComparison.RunToolLoopAsync(tools, client, CancellationToken.None));
+
+        Assert.Empty(tools.Trace);
+        Assert.Equal(new OpenAiUsage(115, 20, 0), client.Usage);
+    }
+
+    [Fact]
+    public async Task CancelledTurnDoesNotSendARequest()
+    {
+        var handler = new MockResponses();
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(1, 200, 48), MockKey);
+        var cancelled = new CancellationToken(canceled: true);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.ChooseToolAsync([], cancelled));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    private static string Count(int input) => JsonSerializer.Serialize(new { input_tokens = input });
+
+    private static object Call(string id, string name, string arguments) =>
+        new { type = "function_call", call_id = id, name, arguments, status = "completed" };
+
+    private static string Turn(int input, int output, int cached, params object[] items) =>
+        JsonSerializer.Serialize(new
+        {
+            status = "completed", output = items,
+            usage = new
+            {
+                input_tokens = input, output_tokens = output, total_tokens = input + output,
+                input_tokens_details = new { cached_tokens = cached }
+            }
+        });
+
+    private sealed record CapturedRequest(string Path, JsonElement Body);
+
+    private sealed class MockResponses(params string[] payloads) : HttpMessageHandler
+    {
+        public List<CapturedRequest> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("api.openai.com", request.RequestUri!.Host);
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            Assert.True(request.Headers.Authorization?.Parameter == MockKey);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var payload = payloads[Requests.Count];
+            Requests.Add(new(request.RequestUri.AbsolutePath, body.RootElement.Clone()));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+        }
+    }
+}
