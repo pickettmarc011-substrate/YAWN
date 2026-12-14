@@ -1,6 +1,9 @@
 using Yawn.Core;
 using Yawn.Demo;
 
+if (args is ["learn", "--policy-change", ..])
+    return await PartialPolicyChangeTrial.RunCommandAsync(args, Console.Out, Console.Error);
+
 if (args is ["learn", ..])
     return PartialLearningTrial.RunCommand(args, Console.Out, Console.Error);
 
@@ -205,6 +208,7 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- compare --offline
           dotnet run --project src/Yawn.Demo -- learn --offline
           dotnet run --project src/Yawn.Demo -- learn --offline --scripted-approval --record learning-trial.json
+          dotnet run --project src/Yawn.Demo -- learn --policy-change --offline --scripted-approval
           dotnet run --project src/Yawn.Demo -- compare --offline --held-out --trace held-out.jsonl
           dotnet run --project src/Yawn.Demo -- compare --offline --route-change --trace route-change.jsonl
           dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 512

@@ -25,9 +25,11 @@ internal sealed class ScriptedPartialPolicyClient
     public string Propose(PartialPaymentPolicy authority)
     {
         ProposalCalls++;
-        return PartialRuleJson.Write(new("confirmed-partial-receipt", 1, authority.Reference, authority.Digest, Name,
-            [PartialPaymentDomain.Linked, PartialPaymentDomain.Authorized, PartialPaymentDomain.Confirmed,
-                PartialPaymentDomain.Allowed], PartialPaymentDomain.Eligible));
+        var requires = PartialPolicyChangeTrial.StandardRequirements;
+        if (authority.Text.Contains(PartialPaymentPolicy.CorroborationClause, StringComparison.Ordinal))
+            requires = requires.Add(PartialPaymentDomain.Corroborated);
+        return PartialRuleJson.Write(new("confirmed-partial-receipt", authority.Version, authority.Reference,
+            authority.Digest, Name, requires, PartialPaymentDomain.Eligible));
     }
 
     public EligibilityResult Decide(PartialSnapshot evidence)
@@ -35,7 +37,8 @@ internal sealed class ScriptedPartialPolicyClient
         DecisionCalls++;
         var text = evidence.Policy.Text;
         return PartialPaymentDomain.EvaluatePolicy(evidence,
-            text.Contains(PartialPaymentPolicy.PermitClause, StringComparison.Ordinal));
+            text.Contains(PartialPaymentPolicy.PermitClause, StringComparison.Ordinal),
+            text.Contains(PartialPaymentPolicy.CorroborationClause, StringComparison.Ordinal));
     }
 }
 

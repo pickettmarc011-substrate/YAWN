@@ -36,24 +36,7 @@ internal sealed class OpenAiAmountInterpreter(OpenAiResponseSession session)
             ["input"] = input,
             ["text"] = Format
         }, ModelPurpose.Interpretation, preserveReasoning: false, cancellationToken);
-
-        string? text = null;
-        foreach (var item in output.EnumerateArray())
-        {
-            var kind = InvoiceToolWire.Text(item, "type");
-            if (kind == "reasoning")
-                continue;
-            if (kind != "message")
-                throw new InvalidDataException("The amount interpreter returned an unsupported output item.");
-            foreach (var content in InvoiceToolWire.Property(item, "content", JsonValueKind.Array).EnumerateArray())
-            {
-                if (text is not null || InvoiceToolWire.Text(content, "type") != "output_text")
-                    throw new InvalidDataException("Expected one structured amount interpretation.");
-                text = InvoiceToolWire.Text(content, "text");
-            }
-        }
-        if (text is null)
-            throw new InvalidDataException("The amount interpreter returned no structured balance.");
+        var text = InvoiceToolWire.ReadStructuredText(output);
 
         try
         {
@@ -74,4 +57,5 @@ internal sealed class OpenAiAmountInterpreter(OpenAiResponseSession session)
         }
         throw new InvalidDataException("The amount must be positive integer USD cents or null.");
     }
+
 }

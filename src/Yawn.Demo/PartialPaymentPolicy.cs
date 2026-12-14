@@ -7,9 +7,11 @@ using static Yawn.Demo.InvoiceFixture;
 
 namespace Yawn.Demo;
 
-internal sealed record PartialPaymentPolicy(string Id, int Version, string Text, bool PermitsPartialPayment)
+internal sealed record PartialPaymentPolicy(string Id, int Version, string Text, bool PermitsPartialPayment,
+    bool RequiresCorroboration = false)
 {
     internal const string PermitClause = "Permit a partial payment for the confirmed received quantity.";
+    internal const string CorroborationClause = "Require an independent warehouse count corroborating the received quantity.";
 
     public string Reference => $"{Id}@{Version}";
     public string EvidenceId => $"synthetic-policy/{Reference}";
@@ -21,11 +23,15 @@ internal sealed record PartialPaymentPolicy(string Id, int Version, string Text,
 
     public static PartialPaymentPolicy Replacement { get; } = new("partial-receipt-policy", 2,
         "Require complete receipt. Route partial receipts to review.", false);
+
+    public static PartialPaymentPolicy Corroborated { get; } = new(Initial.Id, 3,
+        Initial.Text + " " + CorroborationClause, true, RequiresCorroboration: true);
 }
 
 internal sealed record PartialInvoice(string Id, string VendorId, int OrderedUnits, int ReceivedUnits, long UnitCents,
     bool VendorLinked = true, Truth Authorization = Truth.Satisfied, Truth ReceiptConfirmed = Truth.Satisfied,
-    bool PolicyApplies = true, bool ExpiredReceipt = false, bool ConflictingReceipt = false);
+    bool PolicyApplies = true, bool ExpiredReceipt = false, bool ConflictingReceipt = false,
+    Truth WarehouseCorroboration = Truth.Satisfied);
 
 internal sealed record PartialSnapshot(PartialInvoice Invoice, PartialPaymentPolicy Policy, DateTimeOffset AsOf,
     Condition Goal, ImmutableArray<Observation> Observations);
@@ -40,6 +46,7 @@ internal static class PartialPaymentDomain
     internal const string Confirmed = "ConfirmedPartialReceipt";
     internal const string Authorized = "Authorized";
     internal const string Allowed = "PartialPaymentPolicyApplies";
+    internal const string Corroborated = "WarehouseCountCorroborates";
     private const string Quantity = "units";
     private const string PolicyVersion = "policy-version";
     private static readonly Parameter InvoiceParameter = new("invoice", Invoice);
@@ -66,6 +73,7 @@ internal static class PartialPaymentDomain
         claims.Add(Fixture("vendor-register", new(Authorized, [v]), invoice.Authorization));
         claims.Add(Fixture("receipt", receiptCondition, receipt,
             invoice.ExpiredReceipt ? now.AddMinutes(-5) : now));
+        claims.Add(Fixture("warehouse-count", new(Corroborated, [i, q]), invoice.WarehouseCorroboration));
         if (invoice.ConflictingReceipt)
             claims.Add(Fixture("receipt-counterclaim", receiptCondition, Kleene.Not(receipt)));
         claims.Add(new(policy.EvidenceId, new(Allowed, [i, scope]),
@@ -90,6 +98,7 @@ internal static class PartialPaymentDomain
             Confirmed => new(Confirmed, [I, Q]),
             Authorized => new(Authorized, [V]),
             Allowed => new(Allowed, [I, scope]),
+            Corroborated => new(Corroborated, [I, Q]),
             _ => throw new ArgumentException($"Unknown rule prerequisite '{name}'.")
         })).Aggregate((left, right) => new Expression.And(left, right));
         var rule = new RuleDefinition(proposal.Id, proposal.Version, [InvoiceParameter, VendorParameter, QuantityParameter],
@@ -111,10 +120,12 @@ internal static class PartialPaymentDomain
         return Outcome(snapshot, premise, supported, published.Id, published.Version);
     }
 
-    public static EligibilityResult EvaluatePolicy(PartialSnapshot snapshot, bool permitsPartial)
+    public static EligibilityResult EvaluatePolicy(PartialSnapshot snapshot, bool permitsPartial,
+        bool requiresCorroboration = false)
     {
         var (_, evaluator) = EvaluatorFor(snapshot, null);
         var premise = snapshot.Observations.Select(item => item.GroundCondition).Distinct()
+            .Where(condition => requiresCorroboration || condition.Predicate != Corroborated)
             .Select(condition => evaluator.Evaluate(condition, snapshot.AsOf).Value)
             .Aggregate(permitsPartial ? Truth.Satisfied : Truth.Unsatisfied, Kleene.And);
         return Outcome(snapshot, premise, premise == Truth.Satisfied, null, null);
@@ -140,6 +151,7 @@ internal static class PartialPaymentDomain
             new(Linked, [InvoiceParameter, VendorParameter]),
             new(Authorized, [VendorParameter]),
             new(Confirmed, [InvoiceParameter, QuantityParameter]),
+            new(Corroborated, [InvoiceParameter, QuantityParameter]),
             new(Allowed, [InvoiceParameter, new("policy", PolicyVersion)]),
             new(Eligible, [InvoiceParameter, VendorParameter, QuantityParameter])
         ],

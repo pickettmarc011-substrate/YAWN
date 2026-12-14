@@ -315,3 +315,35 @@ already written to evaluate this policy and executes without per-case edits.
 This demonstrates the publication and reuse mechanics offline. The optional
 JSON record includes validation and lifecycle events, reviewer provenance,
 held-out outcomes, and guard checks.
+
+### Held-out policy revision
+
+```powershell
+dotnet run --project src/Yawn.Demo -- learn --policy-change --offline --scripted-approval --record policy-change.json
+```
+
+A later policy version requires the warehouse count to corroborate the
+receipt. The count is observed under both versions. The prior rule retires
+when the new policy takes effect. The replacement proposal receives only
+the policy and registered vocabulary, passes separate validation cases,
+and stays inactive until the explicit scripted approval. Six independent
+fixtures include two invoices that qualified under the old policy but
+have missing or contrary warehouse evidence under the new one.
+
+The report includes exact quote accuracy, both rule lifecycles, proposal
+and decision counts, and outcomes for the workflow with and without its
+one prewritten requirement edit. This edit count concerns the synthetic
+workflow and does not measure engineering effort. The trial evaluates
+eligibility and quotes with no submission capability.
+
+An optional live mode uses a structured model proposal and one structured
+model decision per invoice. It gives both model roles the same policy and
+vocabulary. The decision baseline also receives the invoice observations.
+This measures policy reuse separately from the multi-turn tool-calling
+experiment. The JSON record distinguishes proposal tokens from decision
+tokens. Live mode requires an explicit model and total token budget, with
+seven generations at most and a 512-token output cap per generation.
+
+```powershell
+dotnet run --project src/Yawn.Demo -- learn --policy-change --live --model MODEL --max-total-tokens 12000 --scripted-approval --record policy-change-live.json
+```

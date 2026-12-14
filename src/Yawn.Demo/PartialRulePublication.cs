@@ -31,7 +31,7 @@ internal static class PartialRuleJson
             if (proposal is null || proposal.Version < 1 || string.IsNullOrWhiteSpace(proposal.Id) ||
                 string.IsNullOrWhiteSpace(proposal.PolicyReference) || string.IsNullOrWhiteSpace(proposal.PolicyDigest) ||
                 string.IsNullOrWhiteSpace(proposal.ProposedBy) || string.IsNullOrWhiteSpace(proposal.Conclusion) ||
-                proposal.Requires.IsDefaultOrEmpty || proposal.Requires.Any(string.IsNullOrWhiteSpace))
+                proposal.Requires.IsDefault || proposal.Requires.Any(string.IsNullOrWhiteSpace))
                 throw new InvalidDataException("A complete scoped rule proposal is required.");
             return proposal;
         }
@@ -95,9 +95,12 @@ internal sealed class PartialRulePublication
         }
 
         var asOf = clock.GetUtcNow();
-        Checks = [.. ValidationCases.Select(pair =>
+        var cases = CurrentPolicy.RequiresCorroboration ? ValidationCases.Concat(CorroborationCases) : ValidationCases;
+        Checks = [.. cases.Select(pair =>
         {
             var (invoice, expected) = pair;
+            if (expected == Truth.Satisfied && !CurrentPolicy.RequiresCorroboration)
+                invoice = invoice with { WarehouseCorroboration = Truth.Unknown };
             var result = PartialPaymentDomain.Plan(PartialPaymentDomain.Inspect(invoice, CurrentPolicy, asOf), candidate);
             return new ValidationCheck(invoice.Id, expected, result.Premise);
         })];
@@ -165,5 +168,13 @@ internal sealed class PartialRulePublication
         (new("validate-receipt-unknown", "V-validation-A", 7, 3, 1_200, ReceiptConfirmed: Truth.Unknown), Truth.Unknown),
         (new("validate-stale", "V-validation-A", 7, 3, 1_200, ExpiredReceipt: true), Truth.Unknown),
         (new("validate-conflicting", "V-validation-A", 7, 3, 1_200, ConflictingReceipt: true), Truth.Unknown)
+    ];
+
+    private static readonly (PartialInvoice Invoice, Truth Premise)[] CorroborationCases =
+    [
+        (new("validate-warehouse-disagrees", "V-validation-A", 7, 3, 1_200,
+            WarehouseCorroboration: Truth.Unsatisfied), Truth.Unsatisfied),
+        (new("validate-warehouse-unknown", "V-validation-A", 7, 3, 1_200,
+            WarehouseCorroboration: Truth.Unknown), Truth.Unknown)
     ];
 }

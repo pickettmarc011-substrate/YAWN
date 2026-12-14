@@ -7,7 +7,7 @@ namespace Yawn.Demo;
 
 internal sealed record OpenAiBudget(int MaxModelCalls, int MaxTotalTokens, int MaxOutputTokensPerCall);
 internal sealed record OpenAiUsage(long InputTokens = 0, long OutputTokens = 0, long CachedInputTokens = 0);
-internal enum ModelPurpose { ToolSelection, Interpretation, FinalReport }
+internal enum ModelPurpose { ToolSelection, Interpretation, FinalReport, RuleProposal, PolicyDecision }
 internal sealed record ModelGeneration(
     int Number, ModelPurpose Purpose, int CountedInputTokens, int OutputTokenCap,
     OpenAiUsage? Usage, string? ResponseModel, bool ResponseCompleted);

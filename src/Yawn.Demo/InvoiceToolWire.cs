@@ -128,6 +128,26 @@ internal static class InvoiceToolWire
         return string.IsNullOrWhiteSpace(value) ? throw new InvalidDataException($"Expected a nonblank {name}.") : value;
     }
 
+    internal static string ReadStructuredText(JsonElement output)
+    {
+        string? text = null;
+        foreach (var item in output.EnumerateArray())
+        {
+            var kind = Text(item, "type");
+            if (kind == "reasoning")
+                continue;
+            if (kind != "message")
+                throw new InvalidDataException("OpenAI returned an unsupported structured output item.");
+            foreach (var content in Property(item, "content", JsonValueKind.Array).EnumerateArray())
+            {
+                if (text is not null || Text(content, "type") != "output_text")
+                    throw new InvalidDataException("Expected one structured model response.");
+                text = Text(content, "text");
+            }
+        }
+        return text ?? throw new InvalidDataException("OpenAI returned no structured response.");
+    }
+
     internal static JsonElement Property(JsonElement element, string name, JsonValueKind kind) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == kind
             ? value : throw new InvalidDataException($"Expected {name} in the response.");
