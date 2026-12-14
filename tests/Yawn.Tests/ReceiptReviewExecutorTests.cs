@@ -25,14 +25,14 @@ public sealed class ReceiptReviewExecutorTests
         Assert.Equal(Term.Constant("vendor", "V-7"), queried);
         Assert.True(success.Verified);
         Assert.Null(success.InvalidatedNodeId);
-        Assert.Equal(InvoiceFixture.ReceiptRuleId, success.Rule.ProducerId);
-        Assert.Equal(1, success.Rule.ProducerVersion);
-        Assert.Equal(success.Rule, stopped.Rule);
+        Assert.Equal(InvoiceFixture.ReceiptRuleId, success.Producer.ProducerId);
+        Assert.Equal(1, success.Producer.ProducerVersion);
+        Assert.Equal(success.Producer, stopped.Producer);
         Assert.Equal(clock.Now, success.VendorObservation?.ObservedAt);
         Assert.Equal(Truth.Unsatisfied, stopped.VendorObservation?.Value);
         Assert.False(stopped.Verified);
         Assert.Equal(candidate.RootId, stopped.InvalidatedNodeId);
-        Assert.Equal(Truth.Unsatisfied, stopped.Premise);
+        Assert.Equal(Truth.Unsatisfied, stopped.Requirements);
         var authorization = Assert.Single(stopped.Prerequisites.Where(check => check.Condition.Predicate == "Authorized"));
         Assert.Equal(Truth.Unsatisfied, authorization.Evidence.Value);
         Assert.Equal(stopped.VendorObservation!.Id, Assert.Single(authorization.Evidence.CurrentObservationIds));
@@ -55,7 +55,7 @@ public sealed class ReceiptReviewExecutorTests
         var stale = fixture.Executor.Verify(candidate);
         Assert.False(stale.Verified);
         Assert.Equal(candidate.RootId, stale.InvalidatedNodeId);
-        Assert.Equal(Truth.Unknown, stale.Premise);
+        Assert.Equal(Truth.Unknown, stale.Requirements);
         Assert.Equal(Truth.Unknown, fixture.Evaluator.Evaluate(fixture.Goal).Value);
     }
 
@@ -69,7 +69,7 @@ public sealed class ReceiptReviewExecutorTests
         var result = fixture.Executor.Execute(candidate, _ => vendorResponse);
 
         Assert.False(result.Verified);
-        Assert.Equal(Truth.Unknown, result.Premise);
+        Assert.Equal(Truth.Unknown, result.Requirements);
         Assert.Equal(candidate.RootId, result.InvalidatedNodeId);
     }
 }

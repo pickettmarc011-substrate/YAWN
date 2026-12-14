@@ -2,19 +2,28 @@ using Yawn.Core;
 using Yawn.Demo;
 
 if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payment"]
-    or ["pay", "--offline", "--require-approval"] or ["pay", "--offline", "--require-approval", "--deny-approval"])
+    or ["pay", "--offline", "--require-approval"] or ["pay", "--offline", "--require-approval", "--deny-approval"]
+    or ["pay", "--offline", "--recover-missing-receipt"]
+    or ["pay", "--offline", "--recover-missing-receipt", "--suspend-before-payment"])
 {
     var clock = new FixtureClock(InvoiceFixture.PlanningTime);
     const long cents = 12_500;
     const string request = "demo-payment-1";
     var facts = PaymentFacts.At(clock.Now, cents);
     var approvalWorkflow = args.Length >= 3 && args[2] == "--require-approval";
+    var recovery = args.Length >= 3 && args[2] == "--recover-missing-receipt";
     var payment = new PaymentFixture(clock, approvalWorkflow ? facts with { Approval = null } : facts);
-    var candidate = payment.FindReceiptPaymentPlan(cents);
+    var planning = payment.Plan(cents);
+    var candidate = PaymentFixture.FindPaymentCandidate(planning, InvoiceFixture.ReceiptRuleId);
     Console.WriteLine($"Goal: {payment.Goal}");
     Console.WriteLine($"Receipt-based payment candidate: node {candidate.RootId}, cost {candidate.Cost}");
     clock.Now = clock.Now.AddMinutes(1);
-    if (args is ["pay", "--offline", "--suspend-before-payment"])
+    if (recovery)
+    {
+        payment.Facts = payment.Facts with { ReceiptAvailable = false };
+        Console.WriteLine("Receipt evidence removed after planning.");
+    }
+    if (args[^1] == "--suspend-before-payment")
     {
         var existing = payment.Facts;
         payment.Facts = existing with
@@ -29,8 +38,27 @@ if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payme
         };
     }
 
-    var attempt = payment.Execute(candidate, request);
-    PrintPaymentAttempt(attempt);
+    PaymentResult attempt;
+    if (recovery)
+    {
+        var path = payment.ExecuteWithRecovery(planning, request);
+        attempt = path.ReceiptAttempt;
+        PrintPaymentAttempt(attempt);
+        if (path.LedgerAttempt is { } ledger)
+        {
+            candidate = PaymentFixture.FindPaymentCandidate(planning, InvoiceFixture.LedgerId);
+            Console.WriteLine($"Ledger fallback candidate: node {candidate.RootId}, cost {candidate.Cost}.");
+            attempt = ledger;
+            PrintPaymentAttempt(attempt);
+        }
+        else
+            Console.WriteLine("No ledger fallback attempted.");
+    }
+    else
+    {
+        attempt = payment.Execute(candidate, request);
+        PrintPaymentAttempt(attempt);
+    }
     if (attempt.Outcome == PaymentOutcome.AwaitingApproval && attempt.Approval is { } pending)
     {
         var waiting = payment.Execute(candidate, request);
@@ -71,11 +99,11 @@ if (args is ["execute", "--offline"] or ["execute", "--offline", "--suspended-ve
         Console.WriteLine($"Rechecked node {check.NodeId}: {check.Condition} is {check.Evidence.Value} " +
             $"({check.Evidence.Status}; evidence: {evidenceIds})");
     }
-    Console.WriteLine($"Rule {review.Rule.ProducerId}@{review.Rule.ProducerVersion}: premise {review.Premise}");
+    Console.WriteLine($"Rule {review.Producer.ProducerId}@{review.Producer.ProducerVersion}: premise {review.Requirements}");
     if (review.InvalidatedNodeId is { } nodeId)
         Console.WriteLine($"Stopped at {review.CheckedAt:O}: node {nodeId} invalidated. Goal unverified.");
     else
-        Console.WriteLine($"Verified at {review.CheckedAt:O}: {review.Rule.Condition}");
+        Console.WriteLine($"Verified at {review.CheckedAt:O}: {review.Producer.Condition}");
     return 0;
 }
 
@@ -91,6 +119,8 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
           dotnet run --project src/Yawn.Demo -- pay --offline --require-approval
           dotnet run --project src/Yawn.Demo -- pay --offline --require-approval --deny-approval
+          dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt
+          dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt --suspend-before-payment
         """);
     return 2;
 }
@@ -139,6 +169,12 @@ static void PrintPaymentAttempt(PaymentResult attempt)
     }
     if (attempt.Approval is { Status: ApprovalStatus.Pending } pending)
         Console.WriteLine($"Approval request: {pending.Id} pending for {pending.Scope}.");
+    if (attempt.Review is { InvalidatedNodeId: { } reviewId } review)
+    {
+        Console.WriteLine($"Review node {reviewId} invalidated.");
+        foreach (var check in review.Prerequisites.Where(check => check.Evidence.Value != Truth.Satisfied))
+            Console.WriteLine($"  {check.Condition}: {check.Evidence.Value} ({check.Evidence.Status})");
+    }
     if (attempt.InvalidatedNodeId is { } id)
         Console.WriteLine($"Payment node {id} invalidated.");
     else if (attempt.Entry is { } entry)

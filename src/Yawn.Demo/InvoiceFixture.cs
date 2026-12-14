@@ -14,6 +14,7 @@ internal sealed class InvoiceFixture
     internal static readonly DateTimeOffset PlanningTime = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     internal const string VendorCheckId = "check-vendor-register";
     internal const string ReceiptRuleId = "receipt-review";
+    internal const string LedgerId = "compare-ledger";
     private static readonly Term Amount = Term.Variable(AmountType, "amount");
     internal static readonly CapabilityContract PaymentContract = new(
         "simulate-payment", 1, CapabilityKind.Act,
@@ -28,10 +29,10 @@ internal sealed class InvoiceFixture
     public Condition Goal { get; } = new("ReadyForReview", [InvoiceId]);
     public EvidenceEvaluator Evaluator { get; }
     public Planner Planner { get; }
-    public ReceiptReviewExecutor Executor { get; }
+    public InvoiceReviewExecutor Executor { get; }
 
     public InvoiceFixture(bool missingReceipt, TimeProvider? clock = null,
-        IEnumerable<Observation>? additionalEvidence = null)
+        IEnumerable<Observation>? additionalEvidence = null, Observation? ledgerMatch = null)
     {
         var registry = new Registry(
             [new(Invoice), new(Vendor, [VendorId.Value]), new(AmountType)],
@@ -49,7 +50,7 @@ internal sealed class InvoiceFixture
             [
                 new(VendorCheckId, 1, CapabilityKind.Observe, [new("vendor", Vendor)], [],
                     [new("Authorized", [V])], Cost: 1),
-                new("compare-ledger", 1, CapabilityKind.Compute, [new("invoice", Invoice), new("vendor", Vendor)],
+                new(LedgerId, 1, CapabilityKind.Compute, [new("invoice", Invoice), new("vendor", Vendor)],
                     [new("InvoiceVendor", [I, V]), new("Authorized", [V]), new("LedgerMatched", [I])],
                     [new("ReadyForReview", [I])], Cost: 3),
                 PaymentContract
@@ -64,7 +65,10 @@ internal sealed class InvoiceFixture
 
         var store = new EvidenceStore(registry);
         Add("invoice-link", new("InvoiceVendor", [InvoiceId, VendorId]));
-        Add("ledger-match", new("LedgerMatched", [InvoiceId]));
+        if (ledgerMatch is null)
+            Add("ledger-match", new("LedgerMatched", [InvoiceId]));
+        else
+            store.Add(ledgerMatch);
         if (!missingReceipt)
             Add("receipt-match", new("ReceiptMatched", [InvoiceId]));
         Add("expired-authorization", new("Authorized", [VendorId]), PlanningTime.AddHours(-1), PlanningTime);

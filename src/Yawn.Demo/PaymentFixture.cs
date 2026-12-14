@@ -16,12 +16,31 @@ internal sealed record PaymentEntry(string RequestKey, Term Invoice, Term Vendor
 internal sealed record PaymentCheck(Condition Condition, Truth Value, string Basis, IReadOnlyList<string> EvidenceIds);
 internal sealed record PaymentResult(
     PaymentOutcome Outcome, PlanNode Payment, DateTimeOffset CheckedAt, ImmutableArray<PaymentCheck> Checks,
-    PaymentEntry? Entry, Evaluation GoalEvidence, int LedgerCount, ApprovalRequest? Approval)
+    PaymentEntry? Entry, Evaluation GoalEvidence, int LedgerCount, ApprovalRequest? Approval, ReviewResult? Review)
 {
     public int? InvalidatedNodeId => Outcome is PaymentOutcome.Blocked or PaymentOutcome.Denied ? Payment.Id : null;
 }
 
-internal sealed record PaymentFacts(Observation Authorization, Observation? Approval, Observation History, Observation Amount)
+internal sealed record PaymentRecovery(PaymentResult ReceiptAttempt, PaymentResult? LedgerAttempt);
+
+internal sealed record LedgerReconciliation(long InvoiceCents, long? LedgerCents, DateTimeOffset ReadAt)
+{
+    public Observation Observe(Observation currentAmount)
+    {
+        var amount = Term.Constant(AmountType, InvoiceCents.ToString(CultureInfo.InvariantCulture));
+        var sameAmount = currentAmount.Value == Truth.Satisfied &&
+            currentAmount.GroundCondition.Equals(new Condition("PaymentAmount", [InvoiceId, amount]));
+        var value = !sameAmount || LedgerCents is null ? Truth.Unknown :
+            LedgerCents == InvoiceCents ? Truth.Satisfied : Truth.Unsatisfied;
+        return new("ledger-reconciliation", new("LedgerMatched", [InvoiceId]), value, "synthetic-reconciliation-ledger",
+            "comparison in USD cents", ReadAt, ReadAt.AddMinutes(5),
+            $"synthetic-reconciliation-ledger/{InvoiceId.Value}/{InvoiceCents}/{LedgerCents}");
+    }
+}
+
+internal sealed record PaymentFacts(
+    Observation Authorization, Observation? Approval, Observation History, Observation Amount,
+    LedgerReconciliation Reconciliation, bool ReceiptAvailable = true)
 {
     public static PaymentFacts At(DateTimeOffset now, long cents)
     {
@@ -30,7 +49,8 @@ internal sealed record PaymentFacts(Observation Authorization, Observation? Appr
             Read("vendor-authorized", new("Authorized", [VendorId]), now),
             Read("approval-granted", new("PaymentApproved", [InvoiceId, VendorId, amount]), now),
             Read("ledger-unpaid", new("Unpaid", [InvoiceId]), now),
-            Read("invoice-amount", new("PaymentAmount", [InvoiceId, amount]), now));
+            Read("invoice-amount", new("PaymentAmount", [InvoiceId, amount]), now),
+            new(cents, cents, now));
     }
 
     private static Observation Read(string id, Condition condition, DateTimeOffset now) =>
@@ -63,9 +83,33 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         }
     }
 
-    public PlanCandidate FindReceiptPaymentPlan(long cents) => Plan(cents).Candidates.First(candidate =>
-        candidate.Nodes.Any(node => node.ProducerId == ReceiptRuleId) &&
-        candidate.Nodes.Any(node => node.Id == candidate.RootId && node.ProducerId == PaymentContract.Id));
+    public PlanCandidate FindReceiptPaymentPlan(long cents) => FindPaymentCandidate(Plan(cents), ReceiptRuleId);
+
+    internal static PlanCandidate FindPaymentCandidate(PlanningResult planning, string reviewId) =>
+        planning.Candidates.First(candidate =>
+        {
+            var root = candidate.Nodes.Single(node => node.Id == candidate.RootId);
+            return root.ProducerId == PaymentContract.Id && candidate.Nodes.Any(node =>
+                root.Dependencies.Contains(node.Id) && node.ProducerId == reviewId);
+        });
+
+    public PaymentRecovery ExecuteWithRecovery(PlanningResult planning, string requestKey)
+    {
+        var receipt = FindPaymentCandidate(planning, ReceiptRuleId);
+        var first = Execute(receipt, requestKey);
+        if (first.Outcome != PaymentOutcome.Blocked ||
+            first.Review is not { } review ||
+            !review.Prerequisites.Any(check => check.Condition.Predicate == "ReceiptMatched" &&
+                check.Evidence.Status is EvidenceStatus.Missing or EvidenceStatus.NotCurrent) ||
+            first.Checks.Any(check => check.Condition.Predicate != "ReadyForReview" && check.Value != Truth.Satisfied))
+            return new(first, null);
+
+        var ledgerPlan = planning.Candidates.FirstOrDefault(candidate => candidate.Nodes.Any(node =>
+            node.Id == candidate.RootId && node.ProducerId == PaymentContract.Id &&
+            node.Bindings.SequenceEqual(first.Payment.Bindings) &&
+            candidate.Nodes.Any(dependency => node.Dependencies.Contains(dependency.Id) && dependency.ProducerId == LedgerId)));
+        return new(first, ledgerPlan is null ? null : Execute(ledgerPlan, requestKey));
+    }
 
     public ApprovalRequest DecideApproval(string id, ApprovalStatus decision, string reviewer)
     {
@@ -104,8 +148,10 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
             cents <= 0)
             throw new ArgumentException("Expected the active payment plan for the fixture invoice.", nameof(candidate));
 
-        var receiptNode = candidate.Nodes.Single(node => payment.Dependencies.Contains(node.Id) &&
-            node.ProducerId == ReceiptRuleId && node.Condition.Equals(new Condition("ReadyForReview", [InvoiceId])));
+        var reviewNode = candidate.Nodes.Single(node => payment.Dependencies.Contains(node.Id) &&
+            node.ProducerId is ReceiptRuleId or LedgerId && node.Condition.Equals(new Condition("ReadyForReview", [InvoiceId])));
+        if (reviewNode.Bindings["invoice"] != InvoiceId || reviewNode.Bindings["vendor"] != VendorId)
+            throw new ArgumentException("The review must cover the same invoice and vendor as payment.", nameof(candidate));
 
         // The authorities and simulated ledger share one lock. A fact update can occur
         // before this boundary or after the ledger write, with no gap between check and use.
@@ -116,24 +162,26 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
             var approvalCondition = PaymentContract.Requires.Single(requirement => requirement.Predicate == "PaymentApproved")
                 .Bind(payment.Bindings);
             approvals.TryGetValue(approvalCondition, out var approval);
+            ReviewResult? review = null;
             if (ledger.TryGetValue(InvoiceId, out var prior))
             {
                 var replay = prior.RequestKey == requestKey && prior.Cents == cents;
                 return Result(replay ? PaymentOutcome.Replayed : PaymentOutcome.Duplicate, [], prior, snapshot);
             }
 
-            var review = snapshot.Executor.Verify(candidate with { RootId = receiptNode.Id });
+            review = snapshot.Executor.Verify(candidate with { RootId = reviewNode.Id });
             ImmutableArray<PaymentCheck> checks = [.. PaymentContract.Requires.Select(requirement =>
             {
                 var condition = requirement.Bind(payment.Bindings);
-                if (condition.Equals(review.Rule.Condition))
+                if (condition.Equals(review.Producer.Condition))
                 {
                     var evidenceIds = review.Prerequisites.SelectMany(item => item.Evidence.CurrentObservationIds)
                         .Concat(review.GoalEvidence.CurrentObservationIds).Distinct(StringComparer.Ordinal)
                         .Order(StringComparer.Ordinal).ToArray();
                     var truth = review.Verified ? Truth.Satisfied : Truth.Unknown;
                     return new PaymentCheck(condition, truth,
-                        $"{review.Rule.ProducerId}@{review.Rule.ProducerVersion}: premise {review.Premise}", evidenceIds);
+                        $"{review.Producer.ProducerId}@{review.Producer.ProducerVersion}: requirements {review.Requirements}",
+                        evidenceIds);
                 }
 
                 var evidence = snapshot.Evaluator.Evaluate(condition, now);
@@ -167,7 +215,7 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
 
             PaymentResult Result(PaymentOutcome outcome, ImmutableArray<PaymentCheck> trace,
                 PaymentEntry? entry, InvoiceFixture current) =>
-                new(outcome, payment, now, trace, entry, current.Evaluator.Evaluate(Goal, now), ledger.Count, approval);
+                new(outcome, payment, now, trace, entry, current.Evaluator.Evaluate(Goal, now), ledger.Count, approval, review);
         }
     }
 
@@ -195,7 +243,8 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         }
         else
             observations.Add(facts.History);
-        return new InvoiceFixture(missingReceipt: false, new FixtureClock(now), observations);
+        return new InvoiceFixture(missingReceipt: !facts.ReceiptAvailable, new FixtureClock(now), observations,
+            facts.Reconciliation.Observe(facts.Amount));
     }
 
     private static Observation LedgerObservation(string id, Condition condition, Truth value, PaymentEntry entry) =>

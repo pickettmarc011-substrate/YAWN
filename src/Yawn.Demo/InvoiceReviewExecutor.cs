@@ -6,22 +6,22 @@ namespace Yawn.Demo;
 internal sealed record ReviewCheck(int NodeId, Condition Condition, Evaluation Evidence);
 
 internal sealed record ReviewResult(
-    PlanNode Rule, DateTimeOffset CheckedAt, Observation? VendorObservation,
-    ImmutableArray<ReviewCheck> Prerequisites, Truth Premise, Evaluation GoalEvidence)
+    PlanNode Producer, DateTimeOffset CheckedAt, Observation? VendorObservation,
+    ImmutableArray<ReviewCheck> Prerequisites, Truth Requirements, Evaluation GoalEvidence)
 {
-    public bool Verified => Premise == Truth.Satisfied && GoalEvidence.Value != Truth.Unsatisfied &&
+    public bool Verified => Requirements == Truth.Satisfied && GoalEvidence.Value != Truth.Unsatisfied &&
         GoalEvidence.Status != EvidenceStatus.Conflicting;
 
-    public int? InvalidatedNodeId => Verified ? null : Rule.Id;
+    public int? InvalidatedNodeId => Verified ? null : Producer.Id;
 }
 
-internal sealed class ReceiptReviewExecutor(Registry registry, EvidenceStore store, EvidenceEvaluator evaluator)
+internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore store, EvidenceEvaluator evaluator)
 {
     private int observationSequence;
 
     public ReviewResult Execute(PlanCandidate candidate, Func<Term, Truth> readVendor)
     {
-        var (root, rule, dependencies) = ReadReceiptPlan(candidate);
+        var (root, requirements, dependencies) = ReadReviewPlan(candidate);
         var check = dependencies.SingleOrDefault(node => node.Kind == PlanNodeKind.Capability);
         Observation? observation = null;
         if (check is not null)
@@ -45,37 +45,52 @@ internal sealed class ReceiptReviewExecutor(Registry registry, EvidenceStore sto
             store.Add(observation);
         }
 
-        return Verify(root, rule, dependencies, observation);
+        return Verify(root, requirements, dependencies, observation);
     }
 
     // Derived conclusions are checked against current evidence instead of being stored as observations.
     public ReviewResult Verify(PlanCandidate candidate)
     {
-        var (root, rule, dependencies) = ReadReceiptPlan(candidate);
-        return Verify(root, rule, dependencies, null);
+        var (root, requirements, dependencies) = ReadReviewPlan(candidate);
+        return Verify(root, requirements, dependencies, null);
     }
 
-    private ReviewResult Verify(PlanNode root, RuleDefinition rule,
+    private ReviewResult Verify(PlanNode root, Expression requirements,
         ImmutableArray<PlanNode> dependencies, Observation? observation)
     {
         var now = evaluator.GetUtcNow();
         return new(root, now, observation,
             [.. dependencies.Select(node => new ReviewCheck(node.Id, node.Condition, evaluator.Evaluate(node.Condition, now)))],
-            evaluator.Evaluate(Bind(rule.Premise, root.Bindings), now), evaluator.Evaluate(root.Condition, now));
+            evaluator.Evaluate(requirements, now), evaluator.Evaluate(root.Condition, now));
     }
 
-    private (PlanNode Root, RuleDefinition Rule, ImmutableArray<PlanNode> Dependencies) ReadReceiptPlan(
+    private (PlanNode Root, Expression Requirements, ImmutableArray<PlanNode> Dependencies) ReadReviewPlan(
         PlanCandidate candidate)
     {
         var root = candidate.Nodes.Single(node => node.Id == candidate.RootId);
-        var rule = registry.Rules.Single(item => item.Id == InvoiceFixture.ReceiptRuleId);
-        if (root.Kind != PlanNodeKind.Rule || root.ProducerId != rule.Id || root.ProducerVersion != rule.Version ||
-            !rule.Conclusion.Bind(root.Bindings).Equals(root.Condition))
-            throw new ArgumentException("Expected a candidate for the active receipt-review rule.", nameof(candidate));
-
         ImmutableArray<PlanNode> dependencies = [.. root.Dependencies.Select(id =>
             candidate.Nodes.Single(node => node.Id == id))];
-        return (root, rule, dependencies);
+        if (root.ProducerId == InvoiceFixture.ReceiptRuleId)
+        {
+            var rule = registry.Rules.Single(item => item.Id == InvoiceFixture.ReceiptRuleId);
+            if (root.Kind == PlanNodeKind.Rule && root.ProducerVersion == rule.Version &&
+                rule.Conclusion.Bind(root.Bindings).Equals(root.Condition))
+                return (root, Bind(rule.Premise, root.Bindings), dependencies);
+        }
+        if (root.ProducerId == InvoiceFixture.LedgerId)
+        {
+            var contract = registry.Capabilities.Single(item => item.Id == InvoiceFixture.LedgerId);
+            if (root.Kind == PlanNodeKind.Capability && root.CapabilityKind == CapabilityKind.Compute &&
+                root.ProducerVersion == contract.Version &&
+                contract.PossibleEffects.Any(effect => effect.Bind(root.Bindings).Equals(root.Condition)))
+            {
+                var requirements = contract.Requires.Select(condition =>
+                    (Expression)new Expression.Atom(condition.Bind(root.Bindings)))
+                    .Aggregate((left, right) => new Expression.And(left, right));
+                return (root, requirements, dependencies);
+            }
+        }
+        throw new ArgumentException("Expected a candidate for an active invoice-review producer.", nameof(candidate));
     }
 
     private static Expression Bind(Expression expression, ImmutableSortedDictionary<string, Term> bindings) =>

@@ -22,6 +22,8 @@ dotnet run --project src/Yawn.Demo -- pay --offline
 dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
 dotnet run --project src/Yawn.Demo -- pay --offline --require-approval
 dotnet run --project src/Yawn.Demo -- pay --offline --require-approval --deny-approval
+dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt
+dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt --suspend-before-payment
 ```
 
 The fixture has a fixed timestamp and an expired vendor authorization.
@@ -64,6 +66,15 @@ request. A grant expires after five fixture minutes and is evaluated alongside
 the other current evidence when the same candidate resumes. A denial closes
 that request and leaves the ledger empty. Approval state lives in memory with
 the fixture.
+
+The recovery scenarios build both payment paths, then remove the receipt.
+When the receipt path fails for missing evidence and the other payment
+guards are satisfied, the executor tries the ledger candidate once, with
+the same invoice, vendor, amount, and request key. The ledger path uses a
+fresh comparison of invoice and ledger cents to verify review readiness,
+then goes through the same atomic payment guard. Vendor suspension blocks the
+first attempt and suppresses fallback. Tests also exercise the ledger
+candidate directly with a suspended vendor.
 
 ## Semantics and implementation decisions
 
