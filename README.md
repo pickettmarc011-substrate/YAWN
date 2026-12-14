@@ -145,12 +145,33 @@ The submission tool bundles receipt verification and the payment guard.
 The adapter is in `Yawn.Demo` alongside the typed tool contracts. This
 keeps the core independent of HTTP and avoids a new project for the initial
 integration. Paired tests inject mock Responses tool choices for the
-ambiguous cases and run them against the same tools as YAWN. An explicitly
-constructed adapter can read `OPENAI_API_KEY` from the environment. The
-comparison CLI continues to use the offline script.
+ambiguous cases and run them against the same tools as YAWN.
 [Responses API function calling](https://developers.openai.com/api/docs/guides/function-calling)
 and [token counting](https://developers.openai.com/api/docs/guides/token-counting)
 describe the HTTP protocol used here.
+
+### Live pilot
+
+The live command requires explicit model and budget arguments and reads
+`OPENAI_API_KEY` from the process environment. Set `YAWN_LIVE_MODEL` to the
+model snapshot selected for the pilot, then run this example with the
+budgets selected for the run.
+
+```powershell
+dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 512
+```
+
+The command runs both ambiguous cases, with one run per strategy per case.
+Both strategies use the same model and structured amount interpretation
+prompt. Tool selection and interpretation share one model-call and token
+budget within each run. Each run has a two-minute deadline, the same four
+tool calls available, and its own simulated ledger. The run order alternates
+between cases. The report shows decisions, tool calls, model calls, input
+counts, input/output/cached tokens, ledger writes, and errors. The amount
+proposal still needs the independent authoritative clarification, and the
+payment guard still requires a separate exact-amount approval.
+[Responses API Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+describes the interpretation response format.
 
 ## Semantics and implementation decisions
 

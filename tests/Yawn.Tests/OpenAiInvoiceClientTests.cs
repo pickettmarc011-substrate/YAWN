@@ -10,6 +10,108 @@ public sealed class OpenAiInvoiceClientTests
     private const string MockKey = "test-only-key";
     private const string Model = "mock-model";
 
+    [Fact]
+    public async Task LiveCommandUsesTheSameModelBackedInterpreterForBothStrategiesWithoutLosingBudgetAccounting()
+    {
+        var handler = new MockResponses(
+            Count(100), Turn(100, 20, 0, Call("c_inspect", "inspect-invoice", "{}")),
+            Count(100), Turn(100, 20, 0, Call("c_interpret", "interpret-invoice-amount", "{}")),
+            Count(100), AmountTurn("""{"cents":10000}"""),
+            Count(100), Turn(100, 20, 0,
+                Call("c_pay", "submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":10000}""")),
+            Count(100), Turn(100, 20, 0, new { type = "message" }),
+            Count(100), AmountTurn("""{"cents":10000}"""),
+            Count(100), AmountTurn("""{"cents":null}"""),
+            Count(100), Turn(100, 20, 0, Call("u_inspect", "inspect-invoice", "{}")),
+            Count(100), Turn(100, 20, 0, Call("u_interpret", "interpret-invoice-amount", "{}")),
+            Count(100), AmountTurn("""{"cents":null}"""),
+            Count(100), Turn(100, 20, 0, new { type = "message" }));
+        using var http = new HttpClient(handler);
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+
+        var status = await LiveComparison.RunCommandAsync(LiveArguments(), output, errors,
+            CancellationToken.None, http, MockKey);
+
+        Assert.Equal(0, status);
+        Assert.Empty(errors.ToString());
+        var report = output.ToString();
+        Assert.Contains("Tool-calling baseline: Committed, goal Satisfied, tool calls 3, ledger writes 1.", report);
+        Assert.Contains("YAWN: Committed, goal Satisfied, tool calls 3, ledger writes 1.", report);
+        Assert.Contains("Tool-calling baseline: NeedsClarification, goal Unknown, tool calls 2, ledger writes 0.", report);
+        Assert.Contains("YAWN: NeedsClarification, goal Unknown, tool calls 2, ledger writes 0.", report);
+        Assert.Contains("Model calls 5, input counts 5, tokens in 500, tokens out 100", report);
+        Assert.Contains("Model calls 4, input counts 4, tokens in 400, tokens out 80", report);
+        Assert.Contains("Model calls 1, input counts 1, tokens in 100, tokens out 20", report);
+        Assert.Equal(22, handler.Requests.Count);
+        Assert.All(handler.Requests, request => Assert.Equal(Model, request.Body.GetProperty("model").GetString()));
+        var interpretations = handler.Requests.Where(request => request.Path == "/v1/responses" &&
+            request.Body.TryGetProperty("text", out _)).ToArray();
+        Assert.Equal(4, interpretations.Length);
+        Assert.Equal(interpretations[0].Body.GetRawText(), interpretations[1].Body.GetRawText());
+        Assert.Equal(interpretations[2].Body.GetRawText(), interpretations[3].Body.GetRawText());
+        Assert.Equal("invoice_balance", interpretations[0].Body.GetProperty("text").GetProperty("format")
+            .GetProperty("name").GetString());
+        Assert.Equal(handler.Requests[4].Body.GetProperty("text").GetRawText(),
+            interpretations[0].Body.GetProperty("text").GetRawText());
+    }
+
+    [Fact]
+    public async Task LiveCommandRequiresBudgetsAndCredentialsBeforeSending()
+    {
+        var handler = new MockResponses();
+        using var http = new HttpClient(handler);
+        using var errors = new StringWriter();
+        var missingBudget = await LiveComparison.RunCommandAsync(["compare", "--live"], TextWriter.Null,
+            errors, CancellationToken.None, http, MockKey);
+        var missingKey = await LiveComparison.RunCommandAsync(LiveArguments(), TextWriter.Null,
+            errors, CancellationToken.None, http, "");
+
+        Assert.Equal(2, missingBudget);
+        Assert.Equal(2, missingKey);
+        Assert.Contains("requires --model", errors.ToString());
+        Assert.Contains("OPENAI_API_KEY", errors.ToString());
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task BaselineToolChoicesAndInterpreterSpendFromOneBudget()
+    {
+        var handler = new MockResponses(
+            Count(100), Turn(100, 20, 0, Call("c_inspect", "inspect-invoice", "{}")),
+            Count(100), Turn(100, 20, 0, Call("c_interpret", "interpret-invoice-amount", "{}")));
+        using var http = new HttpClient(handler);
+        var session = new OpenAiResponseSession(http, Model, new(2, 1_000, 64), MockKey);
+        var tools = new InvoiceToolSession(ComparisonScenario.AmbiguousAmountClarified,
+            new OpenAiAmountInterpreter(session).InterpretAsync);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            OfflineComparison.RunToolLoopAsync(tools, new OpenAiInvoiceClient(session), CancellationToken.None));
+
+        Assert.IsType<InvoiceToolCall.InspectInvoice>(Assert.Single(tools.Trace).Call);
+        Assert.Equal(2, session.ModelCalls);
+        Assert.Equal(4, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("""{"cents":"10000"}""")]
+    [InlineData("""{"cents":0}""")]
+    [InlineData("""{"cents":10000,"approved":true}""")]
+    public async Task ModelBackedInterpretationRejectsInvalidStructuredAmounts(string result)
+    {
+        var handler = new MockResponses(Count(100), AmountTurn(result));
+        using var http = new HttpClient(handler);
+        var session = new OpenAiResponseSession(http, Model, new(1, 500, 64), MockKey);
+        var tools = new InvoiceToolSession(ComparisonScenario.AmbiguousAmountClarified,
+            new OpenAiAmountInterpreter(session).InterpretAsync);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            OfflineComparison.RunYawnAsync(tools, CancellationToken.None));
+
+        Assert.IsType<InvoiceToolCall.InspectInvoice>(Assert.Single(tools.Trace).Call);
+        Assert.Equal(1, session.ModelCalls);
+    }
+
     [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 0)]
@@ -244,6 +346,12 @@ public sealed class OpenAiInvoiceClientTests
     }
 
     private static string Count(int input) => JsonSerializer.Serialize(new { input_tokens = input });
+
+    private static string[] LiveArguments() =>
+        ["compare", "--live", "--model", Model, "--max-model-calls", "5", "--max-total-tokens", "1500", "--max-output-tokens", "64"];
+
+    private static string AmountTurn(string amount) =>
+        Turn(100, 20, 0, new { type = "message", content = new[] { new { type = "output_text", text = amount } } });
 
     private static object Call(string id, string name, string arguments) =>
         new { type = "function_call", call_id = id, name, arguments, status = "completed" };

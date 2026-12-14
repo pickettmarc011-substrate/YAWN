@@ -1,6 +1,25 @@
 using Yawn.Core;
 using Yawn.Demo;
 
+if (args is ["compare", "--live", ..])
+{
+    using var cancellation = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancel = (_, signal) =>
+    {
+        signal.Cancel = true;
+        cancellation.Cancel();
+    };
+    Console.CancelKeyPress += cancel;
+    try
+    {
+        return await LiveComparison.RunCommandAsync(args, Console.Out, Console.Error, cancellation.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancel;
+    }
+}
+
 if (args is ["compare", "--offline"])
 {
     Console.WriteLine("Offline comparison with scripted tool choices.");
@@ -173,6 +192,7 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --vendor-read-outage
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --suspend-before-payment
           dotnet run --project src/Yawn.Demo -- compare --offline
+          dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 512
         """);
     return 2;
 }

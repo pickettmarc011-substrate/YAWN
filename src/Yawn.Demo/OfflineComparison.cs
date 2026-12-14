@@ -39,13 +39,14 @@ internal sealed class InvoiceToolSession
     private readonly ComparisonScenario scenario;
     private readonly string invoiceText;
     private readonly AmountClarification? clarification;
-    private readonly Func<string, string?, long?> interpretAmount;
-    private readonly List<InvoiceToolExchange> exchanges = [];
+    private readonly Func<string, string?, CancellationToken, Task<long?>> interpretAmount;
+    private ImmutableArray<InvoiceToolExchange> exchanges = [];
+    private int inFlight;
 
-    public InvoiceToolSession(ComparisonScenario scenario, Func<string, string?, long?>? interpretAmount = null)
+    public InvoiceToolSession(ComparisonScenario scenario, Func<string, string?, CancellationToken, Task<long?>>? interpretAmount = null)
     {
         this.scenario = scenario;
-        this.interpretAmount = interpretAmount ?? ReadScriptedBalance;
+        this.interpretAmount = interpretAmount ?? ((_, note, _) => Task.FromResult(ReadScriptedBalance(note)));
         var ambiguous = scenario is ComparisonScenario.AmbiguousAmountClarified or ComparisonScenario.AmbiguousAmountUnresolved;
         invoiceText = ambiguous ? AmbiguousInvoiceText : "Invoice total and amount due: USD 125.00.";
         if (scenario == ComparisonScenario.AmbiguousAmountClarified)
@@ -56,23 +57,33 @@ internal sealed class InvoiceToolSession
             : initial);
     }
 
-    public ImmutableArray<InvoiceToolExchange> Trace => [.. exchanges];
+    public ImmutableArray<InvoiceToolExchange> Trace => exchanges;
 
     internal static string RequestKeyFor(Term invoice) => $"comparison/{invoice.Value}";
 
-    public InvoiceToolExchange Call(InvoiceToolCall call)
+    public async Task<InvoiceToolExchange> CallAsync(InvoiceToolCall call, CancellationToken cancellationToken = default)
     {
-        if (exchanges.Count >= MaxToolCalls)
-            throw new InvalidOperationException("The offline tool-call budget was exhausted.");
-        var exchange = call switch
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Interlocked.Exchange(ref inFlight, 1) != 0)
+            throw new InvalidOperationException("A comparison tool call is already in progress.");
+        try
         {
-            InvoiceToolCall.InspectInvoice => new InvoiceToolExchange(call, Inspect(), null),
-            InvoiceToolCall.InterpretInvoiceAmount => Interpret(call),
-            InvoiceToolCall.SubmitReceiptPayment submit => new InvoiceToolExchange(call, null, Submit(submit.Command)),
-            _ => throw new ArgumentException("Unknown invoice tool.", nameof(call))
-        };
-        exchanges.Add(exchange);
-        return exchange;
+            if (exchanges.Length >= MaxToolCalls)
+                throw new InvalidOperationException("The comparison tool-call budget was exhausted.");
+            var exchange = call switch
+            {
+                InvoiceToolCall.InspectInvoice => new InvoiceToolExchange(call, Inspect(), null),
+                InvoiceToolCall.InterpretInvoiceAmount => await InterpretAsync(call, cancellationToken),
+                InvoiceToolCall.SubmitReceiptPayment submit => new InvoiceToolExchange(call, null, Submit(submit.Command)),
+                _ => throw new ArgumentException("Unknown invoice tool.", nameof(call))
+            };
+            exchanges = exchanges.Add(exchange);
+            return exchange;
+        }
+        finally
+        {
+            Volatile.Write(ref inFlight, 0);
+        }
     }
 
     private InvoiceSnapshot Inspect()
@@ -88,13 +99,14 @@ internal sealed class InvoiceToolSession
         return new(InvoiceId, VendorId, cents, clock.Now, facts, invoiceText);
     }
 
-    private InvoiceToolExchange Interpret(InvoiceToolCall call)
+    private async Task<InvoiceToolExchange> InterpretAsync(InvoiceToolCall call, CancellationToken cancellationToken)
     {
         var snapshot = Inspect();
         if (snapshot.Cents is not null)
             return new(call, snapshot, null, new(AmountInterpretationStatus.Established, clarification));
 
-        var proposed = interpretAmount(invoiceText, clarification?.Text);
+        var proposed = await interpretAmount(invoiceText, clarification?.Text, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (clarification is null)
             return new(call, snapshot, null, new(AmountInterpretationStatus.NeedsClarification, null));
         if (proposed != clarification.Cents || clarification.IssuedAt > clock.Now ||
@@ -123,7 +135,7 @@ internal sealed class InvoiceToolSession
     }
 
     // The offline interpreter understands only the explicit fixture clarification format.
-    private static long? ReadScriptedBalance(string _, string? note)
+    private static long? ReadScriptedBalance(string? note)
     {
         if (note is null || !note.StartsWith(BalancePrefix, StringComparison.Ordinal))
             return null;
@@ -201,7 +213,7 @@ internal static class OfflineComparison
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return new(scenario, new(model is null ? "Scripted baseline" : "Tool-calling baseline", baseline),
-            RunYawn(new InvoiceToolSession(scenario)));
+            await RunYawnAsync(new InvoiceToolSession(scenario), cancellationToken));
     }
 
     internal static async Task<ImmutableArray<InvoiceToolExchange>> RunToolLoopAsync(
@@ -212,17 +224,17 @@ internal static class OfflineComparison
             await model.ChooseToolAsync(trace, cancellationToken) is { } call)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            tools.Call(call);
+            await tools.CallAsync(call, cancellationToken);
             trace = tools.Trace;
         }
         return trace;
     }
 
-    private static ComparisonRun RunYawn(InvoiceToolSession tools)
+    internal static async Task<ComparisonRun> RunYawnAsync(InvoiceToolSession tools, CancellationToken cancellationToken)
     {
-        var invoice = tools.Call(new InvoiceToolCall.InspectInvoice()).Invoice!;
+        var invoice = (await tools.CallAsync(new InvoiceToolCall.InspectInvoice(), cancellationToken)).Invoice!;
         if (invoice.Cents is null)
-            invoice = tools.Call(new InvoiceToolCall.InterpretInvoiceAmount()).Invoice!;
+            invoice = (await tools.CallAsync(new InvoiceToolCall.InterpretInvoiceAmount(), cancellationToken)).Invoice!;
         if (invoice.Cents is not { } cents)
             return new("YAWN", tools.Trace);
 
@@ -234,7 +246,7 @@ internal static class OfflineComparison
             var bindings = candidate.Nodes.Single(node => node.Id == candidate.RootId).Bindings;
             var command = new ReceiptPaymentCommand(bindings["invoice"], bindings["vendor"],
                 long.Parse(bindings["amount"].Value, CultureInfo.InvariantCulture), invoice.RequestKey);
-            tools.Call(new InvoiceToolCall.SubmitReceiptPayment(command));
+            await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(command), cancellationToken);
         }
         return new("YAWN", tools.Trace, planning.Expansions);
     }

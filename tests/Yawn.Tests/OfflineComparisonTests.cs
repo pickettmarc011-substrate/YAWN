@@ -79,31 +79,31 @@ public sealed class OfflineComparisonTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AGuessedAmountCannotBecomeEvidenceOrReachTheLedger(bool authoritativeClarificationExists)
+    public async Task AGuessedAmountCannotBecomeEvidenceOrReachTheLedger(bool authoritativeClarificationExists)
     {
         var scenario = authoritativeClarificationExists
             ? ComparisonScenario.AmbiguousAmountClarified : ComparisonScenario.AmbiguousAmountUnresolved;
-        var tools = new InvoiceToolSession(scenario, (_, _) => 12_500);
-        var initial = Assert.IsType<InvoiceSnapshot>(tools.Call(new InvoiceToolCall.InspectInvoice()).Invoice);
-        var attempt = tools.Call(new InvoiceToolCall.InterpretInvoiceAmount());
+        var tools = new InvoiceToolSession(scenario, (_, _, _) => Task.FromResult<long?>(12_500));
+        var initial = Assert.IsType<InvoiceSnapshot>((await tools.CallAsync(new InvoiceToolCall.InspectInvoice())).Invoice);
+        var attempt = await tools.CallAsync(new InvoiceToolCall.InterpretInvoiceAmount());
         Assert.Null(attempt.Invoice?.Facts.Amount);
         Assert.Equal(authoritativeClarificationExists ? AmountInterpretationStatus.Rejected :
             AmountInterpretationStatus.NeedsClarification, attempt.Interpretation?.Status);
         var guessed = new ReceiptPaymentCommand(initial.Invoice, initial.Vendor, 12_500, initial.RequestKey);
-        var blocked = Assert.IsType<PaymentResult>(tools.Call(new InvoiceToolCall.SubmitReceiptPayment(guessed)).Payment);
+        var blocked = Assert.IsType<PaymentResult>((await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(guessed))).Payment);
         Assert.Equal(PaymentOutcome.Blocked, blocked.Outcome);
         Assert.Equal(0, blocked.LedgerCount);
         Assert.Equal(Truth.Unknown, Assert.Single(blocked.Checks.Where(check => check.Condition.Predicate == "PaymentAmount")).Value);
     }
 
     [Fact]
-    public void ToolInvocationCannotPayAnAmountOutsideTheApprovedScope()
+    public async Task ToolInvocationCannotPayAnAmountOutsideTheApprovedScope()
     {
         var tools = new InvoiceToolSession(ComparisonScenario.Authorized);
-        var invoice = Assert.IsType<InvoiceSnapshot>(tools.Call(new InvoiceToolCall.InspectInvoice()).Invoice);
+        var invoice = Assert.IsType<InvoiceSnapshot>((await tools.CallAsync(new InvoiceToolCall.InspectInvoice())).Invoice);
         var wrongAmount = invoice.PaymentCommand();
         wrongAmount = wrongAmount with { Cents = wrongAmount.Cents - 1 };
-        var payment = Assert.IsType<PaymentResult>(tools.Call(new InvoiceToolCall.SubmitReceiptPayment(wrongAmount)).Payment);
+        var payment = Assert.IsType<PaymentResult>((await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(wrongAmount))).Payment);
 
         Assert.Equal(PaymentOutcome.Blocked, payment.Outcome);
         Assert.Equal(0, payment.LedgerCount);
@@ -113,12 +113,12 @@ public sealed class OfflineComparisonTests
     }
 
     [Fact]
-    public void ToolBudgetIsEnforcedBeforeAnotherCallCanRun()
+    public async Task ToolBudgetIsEnforcedBeforeAnotherCallCanRun()
     {
         var tools = new InvoiceToolSession(ComparisonScenario.Authorized);
         for (var i = 0; i < InvoiceToolSession.MaxToolCalls; i++)
-            tools.Call(new InvoiceToolCall.InspectInvoice());
-        Assert.Throws<InvalidOperationException>(() => tools.Call(new InvoiceToolCall.InspectInvoice()));
+            await tools.CallAsync(new InvoiceToolCall.InspectInvoice());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => tools.CallAsync(new InvoiceToolCall.InspectInvoice()));
         Assert.Equal(InvoiceToolSession.MaxToolCalls, tools.Trace.Length);
     }
 }
