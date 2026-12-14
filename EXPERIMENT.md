@@ -51,4 +51,8 @@ Start with a registry lacking a partial-payment derivation. Both strategies rece
 - Auditability: whether evidence, policy version, bindings, decisions and effects can be reconstructed from trace; use a documented checklist, not subjective scores alone.
 
 ## Protocol and reporting
-Pin model identifier, prompt versions, tool schemas, fixture seed, code commit, budgets and pricing assumptions. Use identical action guards, maximum runtime/call budgets and tool semantics. Randomize or alternate run order to reduce service drift. Report timeouts/errors, sample sizes, paired differences and limitations; avoid statistical significance claims for small samples. Export JSONL traces and CSV summaries; redact secrets. Offline stub results validate plumbing only and must never be presented as empirical LLM comparisons. Publish actual findings, including failures and cases favoring A. No results exist yet.
+Pin model identifier, prompt versions, tool schemas, fixture seed, code commit, budgets and pricing assumptions. Use identical action guards, maximum runtime/call budgets and tool semantics. Randomize or alternate run order to reduce service drift. Report timeouts/errors, sample sizes, paired differences and limitations; avoid statistical significance claims for small samples. Export JSONL traces and CSV summaries; redact secrets. Offline stub results validate plumbing only and must never be presented as empirical LLM comparisons. Publish actual findings, including failures and cases favoring A.
+
+The [three-way live evaluation](docs/three-way-live-evaluation-v1.md) and the
+[live policy revision trial](docs/governed-policy-live-v1.md) report the v1
+results, including cases where the prototype missed a recoverable payment.

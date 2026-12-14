@@ -1,11 +1,31 @@
 # YAWN
 
-YAWN investigates whether governed, formal knowledge can reduce repeated
-inference in business processes. This .NET 10 prototype implements the typed
-formal core and backward planner (stages 1 and 2), plus receipt review and
-simulated payment as an initial Stage 3 implementation. The synthetic invoice
-example demonstrates planning and evidence-driven verification. An offline
-paired harness exercises the first part of Stage 4 with a scripted baseline.
+YAWN is a .NET 10 research prototype for evidence-driven orchestration. It
+uses typed backward planning and rechecks current evidence before acting.
+The model interprets ambiguous data and proposes policy rules that pass
+validation and approval before use. The invoice experiments use synthetic
+data and a simulated payment ledger.
+
+## V1 findings
+
+In 30 live runs per strategy with the full planner registry, YAWN used
+**831 model tokens** to the LLM tool loop's **83,671**. That is **99.0%
+fewer tokens**, or **98.4% fewer** after excluding calls classified as final
+reporting. YAWN and the hand-coded workflow matched the expected goal and
+ledger state in 30/30 runs. The tool loop matched 29/30. The hand-coded
+workflow used 850 tokens, suggesting that deterministic orchestration
+accounts for the token savings in this suite.
+
+When the ledger contract was deliberately omitted from YAWN's planner
+registry, it missed three recoverable payments. Both comparators recovered
+on all three. No strategy wrote a disallowed payment across the 108 runs.
+[Three-way live evaluation](docs/three-way-live-evaluation-v1.md)
+
+In a separate live policy-revision trial, a model proposed the replacement
+rule in 285 tokens. After validation and scripted approval, YAWN matched
+6/6 held-out decisions with zero replay tokens. The direct model baseline
+also matched 6/6 and used 3,166 tokens. Human review time is unmeasured.
+[Governed policy-revision evaluation](docs/governed-policy-live-v1.md)
 
 ## Run locally
 

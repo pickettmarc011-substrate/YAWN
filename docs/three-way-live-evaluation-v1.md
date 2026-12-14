@@ -6,11 +6,10 @@ interpreter, and atomic payment guard. Each strategy starts from a fresh
 fixture and empty ledger. Grading checks the goal state, the number of
 ledger writes, and the exact committed amount.
 
-The batch ran three repeats of 12 fixtures using `gpt-6-luna` on
-`3843aff2bd7fbb7f135fd7858963f122b44c16e8`. It reused the five fixtures
+The batch ran three repeats of 12 fixtures using `gpt-6-luna`. It reused the five fixtures
 from the earlier live evaluation and the three route-change fixtures.
 Four additional fixtures cover routine payment, already-paid evidence, and
-two registry ablations.
+two registry ablations. [Exact code revision](https://github.com/pickettmarc011-substrate/YAWN/commit/3843aff2bd7fbb7f135fd7858963f122b44c16e8)
 
 The ablations reuse two route-change inputs and remove only the ledger
 reconciliation contract from YAWN's planning registry. The tool remains

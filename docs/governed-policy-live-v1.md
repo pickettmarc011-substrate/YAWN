@@ -7,8 +7,8 @@ received those same inputs plus the observations for each invoice.
 Validation and replay used separate fixtures.
 
 The run used `gpt-6-luna`, a 12,000-token total cap, up to seven
-generations, and a 512-token output cap per generation. The report pins
-the build to `fb0b63aabe73b0e591a8bbefe980260bca12c695`.
+generations, and a 512-token output cap per generation.
+[Exact code revision](https://github.com/pickettmarc011-substrate/YAWN/commit/fb0b63aabe73b0e591a8bbefe980260bca12c695)
 
 ```powershell
 dotnet run --project src/Yawn.Demo -c Release --no-build -- learn --policy-change --live --model gpt-6-luna --max-total-tokens 12000 --scripted-approval --record policy-change-live.json
