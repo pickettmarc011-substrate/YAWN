@@ -200,6 +200,7 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- compare --offline
           dotnet run --project src/Yawn.Demo -- compare --offline --held-out --trace held-out.jsonl
           dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 512
+          dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 1024 --held-out --repeats 3 --max-batch-model-calls 90 --max-batch-total-tokens 90000 --trace live-held-out.jsonl
         """);
     return 2;
 }

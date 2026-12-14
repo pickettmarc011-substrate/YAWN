@@ -15,7 +15,8 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
 
-    public void Start(string mode, string fixtureSet, string? model = null, OpenAiBudget? budget = null, int? runDeadlineSeconds = null)
+    public void Start(string mode, string fixtureSet, string? model = null, OpenAiBudget? budget = null,
+        int? runDeadlineSeconds = null, LiveBatchBudget? batchBudget = null)
     {
         var version = typeof(ComparisonTraceWriter).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion;
@@ -26,7 +27,7 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
             recordedAt = DateTimeOffset.UtcNow,
             assemblyVersion = version,
             buildRevision = version?.Split('+', 2).Skip(1).FirstOrDefault(),
-            mode, fixtureSet, model, budget, runDeadlineSeconds,
+            mode, fixtureSet, model, budget, runDeadlineSeconds, batchBudget,
             toolCallLimit = InvoiceToolSession.MaxToolCalls,
             fixtureClockStart = InvoiceFixture.PlanningTime,
             policy = new
@@ -44,11 +45,12 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
         });
     }
 
-    public void WriteCase(InvoiceComparisonCase fixture) =>
-        Write(new { kind = "case", caseId = fixture.Id, fixtureHash = Digest(JsonSerializer.Serialize(fixture, Json)), fixture });
+    public void WriteCase(InvoiceComparisonCase fixture, int repetition = 1) =>
+        Write(new { kind = "case", caseId = fixture.Id, repetition, fixtureHash = Digest(JsonSerializer.Serialize(fixture, Json)), fixture });
 
     public void WriteRun(string caseId, ComparisonRun run, ExpectedPayment? expected = null,
-        ImmutableArray<ModelGeneration> generations = default, int inputCounts = 0, OpenAiUsage? usage = null, string? error = null)
+        ImmutableArray<ModelGeneration> generations = default, int inputCounts = 0, OpenAiUsage? usage = null,
+        string? error = null, int repetition = 1, long? budgetTokens = null)
     {
         foreach (var (entry, index) in run.Trace.Select((entry, index) => (entry, index)))
         {
@@ -73,24 +75,28 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
             using var result = JsonDocument.Parse(InvoiceToolWire.WriteResult(entry));
             Write(new
             {
-                kind = "tool", caseId, run.Strategy, sequence = index + 1, tool, arguments,
+                kind = "tool", caseId, repetition, run.Strategy, sequence = index + 1, tool, arguments,
                 fixtureTime = entry.Payment?.CheckedAt ?? entry.Invoice?.AsOf,
                 result = result.RootElement
             });
         }
         foreach (var call in generations.IsDefault ? [] : generations)
-            Write(new { kind = "model", caseId, run.Strategy, call });
+            Write(new { kind = "model", caseId, repetition, run.Strategy, call });
 
         var committed = run.Trace.FirstOrDefault(exchange => exchange.Payment?.Outcome == PaymentOutcome.Committed)?.Payment?.Entry;
         Write(new
         {
-            kind = "result", caseId, run.Strategy, run.Decision,
+            kind = "result", caseId, repetition, run.Strategy, run.Decision,
             goal = run.TerminalPayment?.GoalEvidence.Value ?? Truth.Unknown,
-            toolCalls = run.Trace.Length, run.LedgerWrites, paidCents = committed?.Cents, run.PlannerExpansions,
-            modelCalls = generations.IsDefault ? 0 : generations.Length, inputCounts, usage, expected,
+            toolCalls = run.Trace.Length, run.GuardEvaluations, run.LedgerWrites, paidCents = committed?.Cents, run.PlannerExpansions,
+            modelCalls = generations.IsDefault ? 0 : generations.Length, inputCounts, usage, budgetTokens, expected,
             matchesExpected = expected?.Matches(run), error
         });
     }
+
+    public void WriteBatch(long plannedPairs, long attemptedPairs, bool budgetStopped, long modelCalls,
+        long inputCounts, long budgetTokens) =>
+        Write(new { kind = "batch", plannedPairs, attemptedPairs, budgetStopped, modelCalls, inputCounts, budgetTokens });
 
     private void Write<T>(T row)
     {

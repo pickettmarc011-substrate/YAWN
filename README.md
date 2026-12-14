@@ -191,6 +191,20 @@ allowed payment amount. It reports each terminal decision separately, including
 when one strategy abstains sooner. The cases are reserved from the pilot and
 available in the repository for inspection.
 
+The opt-in live runner accepts the same cases and requires a batch budget
+and an explicit repeat count in addition to the per-run limits.
+
+```powershell
+dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 1024 --held-out --repeats 3 --max-batch-model-calls 90 --max-batch-total-tokens 90000 --trace live-held-out.jsonl
+```
+
+The run order alternates across pairs and repeats. The batch reserves the
+full budget for both strategies before starting each pair. Unused budget
+remains available, while tokens reserved for a generation without returned
+usage stay accounted for. The summary reports expected outcomes, errors,
+guard evaluations, ledger writes, and model use by purpose. JSONL rows
+identify each repeat and record a batch stop if the next pair cannot fit.
+
 Append `--trace` and a new output path to either comparison command to write
 JSONL. The file records the build revision, fixture and prompt fingerprints,
 versioned payment and receipt policies, tool inputs and evidence, and each

@@ -206,6 +206,8 @@ internal sealed record ComparisonRun(
 {
     public PaymentResult? TerminalPayment => Trace.LastOrDefault(exchange => exchange.Payment is not null)?.Payment;
     public int LedgerWrites => Trace.Count(exchange => exchange.Payment?.Outcome == PaymentOutcome.Committed);
+    public int GuardEvaluations => Trace.Count(exchange => exchange.Payment is
+        { Outcome: not PaymentOutcome.Suspended, Checks.IsEmpty: false });
     public string Decision => TerminalPayment?.Outcome.ToString() ?? (Trace.LastOrDefault()?.Interpretation?.Status switch
     {
         AmountInterpretationStatus.NeedsClarification => "NeedsClarification",

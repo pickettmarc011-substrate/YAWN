@@ -11,6 +11,83 @@ public sealed class OpenAiInvoiceClientTests
     private const string Model = "mock-model";
 
     [Fact]
+    public async Task LiveHeldOutBatchRepeatsIsolatedPairsAndAlternatesStrategyOrder()
+    {
+        var fixtures = HeldOutFixtures.Load();
+        var script = new List<string>();
+        for (var repetition = 0; repetition < 3; repetition++)
+        {
+            for (var index = 0; index < fixtures.Cases.Length; index++)
+            {
+                var baselineFirst = (repetition * fixtures.Cases.Length + index) % 2 == 0;
+                foreach (var baseline in new[] { baselineFirst, !baselineFirst })
+                    AppendMockHeldOutRun(script, fixtures.Cases[index], baseline);
+            }
+        }
+        var handler = new MockResponses([.. script]);
+        using var http = new HttpClient(handler);
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+        using var records = new StringWriter();
+
+        var status = await LiveComparison.RunCommandAsync(HeldOutArguments(repeats: "3", calls: "90", tokens: "90000"),
+            output, errors, CancellationToken.None, http, MockKey, new ComparisonTraceWriter(records));
+
+        Assert.Equal(0, status);
+        Assert.Empty(errors.ToString());
+        Assert.Equal(120, handler.Requests.Count);
+        Assert.Contains("Batch summary: 15/15 pairs attempted.", output.ToString());
+        Assert.Contains("12 guard evaluations, 3 ledger writes.", output.ToString());
+        Assert.Contains("6 guard evaluations, 3 ledger writes.", output.ToString());
+        var rows = HeldOutComparisonTests.ReadRows(records.ToString());
+        var results = rows.Where(row => row.GetProperty("kind").GetString() == "result").ToArray();
+        Assert.Equal(30, results.Length);
+        Assert.All(results, row => Assert.True(row.GetProperty("matchesExpected").GetBoolean()));
+        for (var index = 0; index < results.Length; index += 2)
+        {
+            var first = results[index];
+            var second = results[index + 1];
+            Assert.Equal(first.GetProperty("caseId").GetString(), second.GetProperty("caseId").GetString());
+            Assert.Equal(first.GetProperty("repetition").GetInt32(), second.GetProperty("repetition").GetInt32());
+            Assert.Equal(index % 4 == 0 ? "Tool-calling baseline" : "YAWN", first.GetProperty("strategy").GetString());
+        }
+        Assert.Equal(new[] { 1, 2, 3 }, results.Select(row => row.GetProperty("repetition").GetInt32()).Distinct());
+        var batch = rows[^1];
+        Assert.Equal("batch", batch.GetProperty("kind").GetString());
+        Assert.Equal(15, batch.GetProperty("attemptedPairs").GetInt64());
+        Assert.Equal(60, batch.GetProperty("modelCalls").GetInt64());
+        Assert.Equal(7200, batch.GetProperty("budgetTokens").GetInt64());
+        Assert.False(batch.GetProperty("budgetStopped").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("10", "10000")]
+    [InlineData("20", "3500")]
+    public async Task LiveBatchStopsBeforeStartingAPairItCannotFullyFund(string calls, string tokens)
+    {
+        var fixture = HeldOutFixtures.Load().Cases[0];
+        var script = new List<string>();
+        AppendMockHeldOutRun(script, fixture, baseline: true);
+        AppendMockHeldOutRun(script, fixture, baseline: false);
+        var handler = new MockResponses([.. script]);
+        using var http = new HttpClient(handler);
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+        using var records = new StringWriter();
+
+        var status = await LiveComparison.RunCommandAsync(HeldOutArguments(repeats: "3", calls, tokens),
+            output, errors, CancellationToken.None, http, MockKey, new ComparisonTraceWriter(records));
+
+        Assert.Equal(1, status);
+        Assert.Equal(12, handler.Requests.Count);
+        Assert.Contains("cannot cover another complete pair", errors.ToString());
+        Assert.Contains("Batch summary: 1/15 pairs attempted.", output.ToString());
+        var batch = HeldOutComparisonTests.ReadRows(records.ToString())[^1];
+        Assert.True(batch.GetProperty("budgetStopped").GetBoolean());
+        Assert.Equal(1, batch.GetProperty("attemptedPairs").GetInt64());
+    }
+
+    [Fact]
     public async Task LiveCommandUsesTheSameModelBackedInterpreterForBothStrategiesWithoutLosingBudgetAccounting()
     {
         var handler = new MockResponses(
@@ -364,6 +441,36 @@ public sealed class OpenAiInvoiceClientTests
 
     private static string[] LiveArguments() =>
         ["compare", "--live", "--model", Model, "--max-model-calls", "5", "--max-total-tokens", "1500", "--max-output-tokens", "64"];
+
+    private static string[] HeldOutArguments(string repeats, string calls, string tokens) =>
+        [.. LiveArguments(), "--held-out", "--repeats", repeats, "--max-batch-model-calls", calls, "--max-batch-total-tokens", tokens];
+
+    private static void AppendMockHeldOutRun(List<string> script, InvoiceComparisonCase fixture, bool baseline)
+    {
+        var cents = fixture.KnownCents;
+        if (baseline)
+            Append(Turn(100, 20, 0, Call("heldout_inspect", "inspect-invoice", "{}")));
+        if (cents is null)
+        {
+            if (baseline)
+                Append(Turn(100, 20, 0, Call("heldout_interpret", "interpret-invoice-amount", "{}")));
+            cents = fixture.ClarificationCents;
+            Append(AmountTurn(JsonSerializer.Serialize(new { cents })));
+        }
+        if (baseline && cents is not null)
+        {
+            var arguments = JsonSerializer.Serialize(new { invoice = "INV-1042", vendor = "V-7", cents });
+            Append(Turn(100, 20, 0, Call("heldout_pay", "submit-receipt-payment", arguments)));
+        }
+        if (baseline)
+            Append(Turn(100, 20, 0, new { type = "message" }));
+
+        void Append(string body)
+        {
+            script.Add(Count(100));
+            script.Add(body);
+        }
+    }
 
     private static string AmountTurn(string amount) =>
         Turn(100, 20, 0, new { type = "message", content = new[] { new { type = "output_text", text = amount } } });

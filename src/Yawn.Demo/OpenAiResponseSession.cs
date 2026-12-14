@@ -43,6 +43,7 @@ internal sealed class OpenAiResponseSession
     public int ModelCalls { get; private set; }
     public int TokenCountRequests { get; private set; }
     public OpenAiUsage Usage { get; private set; } = new();
+    public long BudgetTokens => reservedOrUsedTokens;
     public ImmutableArray<ModelGeneration> Generations { get; private set; } = [];
 
     public async Task<JsonElement> GenerateAsync(Dictionary<string, object> parameters,
