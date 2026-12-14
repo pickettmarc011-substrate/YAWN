@@ -234,7 +234,11 @@ in the trace.
 
 ```powershell
 dotnet run --project src/Yawn.Demo -c Release -- compare --live --model MODEL --max-model-calls 6 --max-total-tokens 12000 --max-output-tokens 1024 --evaluation --repeats 3 --max-batch-model-calls 250 --max-batch-total-tokens 200000 --trace three-way.jsonl
+./scripts/Export-ComparisonSummary.ps1 -TracePath three-way.jsonl -CsvPath three-way.csv
 ```
+
+The [three-way live report](docs/three-way-live-evaluation-v1.md) separates
+the full-registry comparison from the two ablation cases.
 
 Both live fixture sets require a batch budget and an explicit repeat count
 in addition to the per-run limits. This example runs `held-out-v1`.
@@ -358,6 +362,8 @@ This measures policy reuse separately from the multi-turn tool-calling
 experiment. The JSON record distinguishes proposal tokens from decision
 tokens. Live mode requires an explicit model and total token budget, with
 seven generations at most and a 512-token output cap per generation.
+The [live policy revision report](docs/governed-policy-live-v1.md) records
+the first model run and separates acquisition tokens from replay tokens.
 
 ```powershell
 dotnet run --project src/Yawn.Demo -- learn --policy-change --live --model MODEL --max-total-tokens 12000 --scripted-approval --record policy-change-live.json
