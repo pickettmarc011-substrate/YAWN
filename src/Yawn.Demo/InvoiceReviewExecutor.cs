@@ -54,7 +54,8 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
             }
         }
 
-        return Verify(root, requirements, dependencies, observation) with { Expansion = expansion };
+        return Verify(root, requirements, dependencies.Select(node => (node.Id, node.Condition)), observation)
+            with { Expansion = expansion };
     }
 
     // Derived conclusions are checked against current evidence instead of being stored as observations.
@@ -62,7 +63,23 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
     {
         var expansion = ExpandIfComposite(candidate);
         var (root, requirements, dependencies) = ReadReviewPlan(expansion?.Plan ?? candidate);
-        return Verify(root, requirements, dependencies, null) with { Expansion = expansion };
+        return Verify(root, requirements, dependencies.Select(node => (node.Id, node.Condition)), null)
+            with { Expansion = expansion };
+    }
+
+    // Direct tool invocation binds the active receipt rule without discovering a plan.
+    public ReviewResult VerifyReceipt(ImmutableSortedDictionary<string, Term> inputs)
+    {
+        var rule = registry.Rules.Single(item => item.Id == InvoiceFixture.ReceiptRuleId);
+        var bindings = rule.Parameters.ToImmutableSortedDictionary(parameter => parameter.Name,
+            parameter => inputs[parameter.Name], StringComparer.Ordinal);
+        var requirements = Bind(rule.Premise, bindings);
+        var checks = Conjuncts(requirements).Select((condition, index) => (Id: index + 1, Condition: condition)).ToArray();
+        var conclusion = rule.Conclusion.Bind(bindings);
+        var root = new PlanNode(checks.Length + 1, conclusion, PlanNodeKind.Rule, evaluator.Evaluate(conclusion),
+            "Verify the receipt rule at the payment boundary.", [.. checks.Select(check => check.Id)],
+            0, rule.Id, rule.Version, null, bindings);
+        return Verify(root, requirements, checks, null);
     }
 
     private ReviewExpansion? ExpandIfComposite(PlanCandidate candidate)
@@ -75,7 +92,7 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
     }
 
     private ReviewResult Verify(PlanNode root, Expression requirements,
-        ImmutableArray<PlanNode> dependencies, Observation? observation)
+        IEnumerable<(int Id, Condition Condition)> dependencies, Observation? observation)
     {
         var now = evaluator.GetUtcNow();
         return new(root, now, observation,
@@ -119,4 +136,11 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
             Expression.And and => new Expression.And(Bind(and.Left, bindings), Bind(and.Right, bindings)),
             _ => throw new InvalidOperationException("Receipt review requires a conjunction of conditions.")
         };
+
+    internal static IEnumerable<Condition> Conjuncts(Expression expression) => expression switch
+    {
+        Expression.Atom atom => [atom.Condition],
+        Expression.And and => Conjuncts(and.Left).Concat(Conjuncts(and.Right)),
+        _ => throw new ArgumentException("Receipt review requires a conjunction.", nameof(expression))
+    };
 }

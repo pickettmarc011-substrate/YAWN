@@ -13,6 +13,7 @@ internal sealed record ApprovalRequest(
     DateTimeOffset? DecidedAt = null, string? Reviewer = null);
 
 internal sealed record PaymentEntry(string RequestKey, Term Invoice, Term Vendor, long Cents, DateTimeOffset CommittedAt);
+internal sealed record ReceiptPaymentCommand(Term Invoice, Term Vendor, long Cents, string RequestKey);
 internal sealed record PaymentCheck(Condition Condition, Truth Value, string Basis, IReadOnlyList<string> EvidenceIds);
 internal sealed record PaymentResult(
     PaymentOutcome Outcome, PlanNode Payment, DateTimeOffset CheckedAt, ImmutableArray<PaymentCheck> Checks,
@@ -138,7 +139,6 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
 
     public PaymentResult Execute(PlanCandidate candidate, string requestKey, VendorRetrySchedule? vendorRetry = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
         var payment = candidate.Nodes.Single(node => node.Id == candidate.RootId);
         if (payment.Kind != PlanNodeKind.Capability || payment.CapabilityKind != CapabilityKind.Act ||
             payment.ProducerId != PaymentContract.Id || payment.ProducerVersion != PaymentContract.Version ||
@@ -154,6 +154,29 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         if (reviewNode.Bindings["invoice"] != InvoiceId || reviewNode.Bindings["vendor"] != VendorId)
             throw new ArgumentException("The review must cover the same invoice and vendor as payment.", nameof(candidate));
 
+        return ExecuteAtBoundary(payment, cents, requestKey,
+            snapshot => snapshot.Executor.Verify(candidate with { RootId = reviewNode.Id }), vendorRetry);
+    }
+
+    public PaymentResult SubmitReceiptPayment(ReceiptPaymentCommand command)
+    {
+        if (command.Invoice != InvoiceId || command.Vendor != VendorId || command.Cents <= 0)
+            throw new ArgumentException("Expected a positive amount for the fixture invoice and vendor.", nameof(command));
+        var bindings = ImmutableSortedDictionary.Create<string, Term>(StringComparer.Ordinal)
+            .Add("invoice", command.Invoice)
+            .Add("vendor", command.Vendor)
+            .Add("amount", Term.Constant(AmountType, command.Cents.ToString(CultureInfo.InvariantCulture)));
+        var invocation = new PlanNode(0, Goal, PlanNodeKind.Capability, new(Truth.Unknown, EvidenceStatus.Missing, []),
+            "Direct invocation of the guarded receipt payment tool.", [], PaymentContract.Cost,
+            PaymentContract.Id, PaymentContract.Version, PaymentContract.Kind, bindings);
+        return ExecuteAtBoundary(invocation, command.Cents, command.RequestKey,
+            snapshot => snapshot.Executor.VerifyReceipt(bindings), null);
+    }
+
+    private PaymentResult ExecuteAtBoundary(PlanNode payment, long cents, string requestKey,
+        Func<InvoiceFixture, ReviewResult> verifyReview, VendorRetrySchedule? vendorRetry)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
         // The authorities and simulated ledger share one lock. A fact update can occur
         // before this boundary or after the ledger write, with no gap between check and use.
         lock (gate)
@@ -182,7 +205,7 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
             }
 
             var snapshot = ReadSnapshot(now, observedAuthorization);
-            review = snapshot.Executor.Verify(candidate with { RootId = reviewNode.Id });
+            review = verifyReview(snapshot);
             ImmutableArray<PaymentCheck> checks = [.. PaymentContract.Requires.Select(requirement =>
             {
                 var condition = requirement.Bind(payment.Bindings);

@@ -1,6 +1,20 @@
 using Yawn.Core;
 using Yawn.Demo;
 
+if (args is ["compare", "--offline"])
+{
+    Console.WriteLine("Offline comparison with scripted tool choices.");
+    foreach (var scenario in Enum.GetValues<ComparisonScenario>())
+    {
+        var pair = OfflineComparison.Run(scenario);
+        Console.WriteLine();
+        Console.WriteLine(scenario == ComparisonScenario.Authorized ? "Authorized invoice" : "Vendor suspended before payment");
+        PrintComparisonRun(pair.Baseline);
+        PrintComparisonRun(pair.Yawn);
+    }
+    return 0;
+}
+
 if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payment"]
     or ["pay", "--offline", "--require-approval"] or ["pay", "--offline", "--require-approval", "--deny-approval"]
     or ["pay", "--offline", "--recover-missing-receipt"]
@@ -151,6 +165,7 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --vendor-read-outage
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --suspend-before-payment
+          dotnet run --project src/Yawn.Demo -- compare --offline
         """);
     return 2;
 }
@@ -220,4 +235,25 @@ static void PrintPaymentAttempt(PaymentResult attempt)
     else if (attempt.Entry is { } entry)
         Console.WriteLine($"Simulated payment: {entry.Cents} USD cents for {entry.Invoice.Value} ({entry.RequestKey}).");
     Console.WriteLine($"{attempt.Outcome}. Goal evidence: {attempt.GoalEvidence.Value}. Ledger entries: {attempt.LedgerCount}.");
+}
+
+static void PrintComparisonRun(ComparisonRun run)
+{
+    var payment = run.TerminalPayment;
+    var outcome = payment?.Outcome.ToString() ?? "No payment attempted";
+    Console.WriteLine($"  {run.Strategy}: {outcome}, goal {payment?.GoalEvidence.Value ?? Truth.Unknown}, " +
+        $"tool calls {run.Trace.Length}, ledger writes {run.LedgerWrites}.");
+    foreach (var entry in run.Trace)
+    {
+        if (entry.Invoice is { } invoice)
+            Console.WriteLine($"    inspect-invoice: {invoice.Invoice.Value}, {invoice.Vendor.Value}, {invoice.Cents} USD cents");
+        if (entry.Payment is { } attempt)
+        {
+            Console.WriteLine($"    submit-receipt-payment: {attempt.Outcome} at {attempt.CheckedAt:O}");
+            if (attempt.Checks.FirstOrDefault(check => check.Condition.Predicate == "Authorized") is { } authorization)
+                Console.WriteLine($"      Authorization {authorization.Value}, evidence: {string.Join(", ", authorization.EvidenceIds)}");
+        }
+    }
+    if (run.PlannerExpansions is { } expansions)
+        Console.WriteLine($"    Planner expansions: {expansions}");
 }

@@ -23,7 +23,7 @@ internal sealed class ReceiptReviewComposition
             !contract.PossibleEffects.SequenceEqual([rule.Conclusion]))
             throw new ArgumentException("The composite must use an independent observation and expose only the rule conclusion.");
 
-        var external = Atoms(rule.Premise).ToHashSet();
+        var external = InvoiceReviewExecutor.Conjuncts(rule.Premise).ToHashSet();
         if (!external.Remove(observer.PossibleEffects[0]) || !external.SetEquals(contract.Requires) ||
             external.Count != contract.Requires.Length)
             throw new ArgumentException("The composite must expose every rule prerequisite outside the child observation.");
@@ -61,11 +61,4 @@ internal sealed class ReceiptReviewComposition
             candidate.Cost - root.Cost + observer.Cost);
         return new(root, observationStep, expanded);
     }
-
-    private static IEnumerable<Condition> Atoms(Expression expression) => expression switch
-    {
-        Expression.Atom atom => [atom.Condition],
-        Expression.And and => Atoms(and.Left).Concat(Atoms(and.Right)),
-        _ => throw new ArgumentException("The receipt composition requires a conjunction.")
-    };
 }

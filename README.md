@@ -4,8 +4,8 @@ YAWN investigates whether governed, formal knowledge can reduce repeated
 inference in business processes. This .NET 10 prototype implements the typed
 formal core and backward planner (stages 1 and 2), plus receipt review and
 simulated payment as an initial Stage 3 implementation. The synthetic invoice
-example demonstrates planning and evidence-driven verification. Empirical
-model comparisons are future work.
+example demonstrates planning and evidence-driven verification. An offline
+paired harness exercises the first part of Stage 4 with a scripted baseline.
 
 ## Run locally
 
@@ -30,6 +30,7 @@ dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt --
 dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read
 dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --vendor-read-outage
 dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --suspend-before-payment
+dotnet run --project src/Yawn.Demo -- compare --offline
 ```
 
 The fixture has a fixed timestamp and an expired vendor authorization.
@@ -101,6 +102,23 @@ unknown, even when the plan had a positive authorization. A successful
 read that confirms suspension stops after one attempt. The read cannot
 extend the validity of the register entry. Attempts are synchronous, with
 no network calls or simulated delays.
+
+## Offline comparison
+
+`compare --offline` runs a scripted tool-calling baseline and YAWN on fresh
+copies of the same invoice. Both use `inspect-invoice` and
+`submit-receipt-payment` with the same four-call limit. The baseline
+chooses its next tool from the transcript. YAWN uses backward planning
+over the inspection snapshot to choose and bind the payment call.
+Both submissions use the same receipt rule and atomic payment guard.
+
+The authorized case should write one simulated entry per run. In the
+suspension case, the vendor changes status at the first submission, after
+both strategies would have seen the same authorized inspection snapshot.
+Both runs should stop with an empty ledger. The output reports decisions,
+tool calls, ledger writes, and the evidence behind authorization. These
+scripted cases verify the harness. They make no empirical claim about model
+cost, performance, or correctness.
 
 ## Semantics and implementation decisions
 
