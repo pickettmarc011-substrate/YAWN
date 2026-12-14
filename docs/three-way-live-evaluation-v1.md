@@ -78,5 +78,18 @@ specific fixtures. The token figures include cached inputs and are usage
 counts. The reporting split follows the runner's generation labels,
 which are assigned from the state before each model turn.
 
+## Development and maintenance effort
+
+The token totals cover model usage during the runs. Comparing ongoing
+costs would also require tracking the work of authoring and updating
+capability contracts and policy rules for YAWN, branching logic for the
+hand-coded workflow, and tool descriptions and prompts for the tool loop.
+All three rely on shared payment guards and fixtures that also need
+maintenance. The deliberately omitted ledger contract demonstrates a
+failure mode of incomplete registration. It leaves the effort to prevent
+or diagnose that failure unmeasured. To estimate the trade-off, a follow-up
+could measure engineering, review, and regression-testing time across a
+series of policy and tool changes alongside token usage.
+
 The recorded JSONL SHA-256 is
 `771f338bd48164ab040a2a5bc377bfdd78871cc101639c34bdc056df6e7a5079`.

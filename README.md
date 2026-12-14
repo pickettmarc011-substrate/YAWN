@@ -93,9 +93,10 @@ the final goal and the number and amount of simulated payments.
 | Hand-coded workflow | 30/30 | 850 |
 
 These 30 runs per strategy cover ten synthetic cases with all routes
-registered. YAWN used **99.0% fewer tokens** than the tool loop, or **98.4%
-fewer** after excluding calls classified as final reporting. The hand-coded
-workflow achieved similar savings. In a separate test, removing the ledger
+registered. The tool loop used about **100 times as many tokens** as YAWN.
+YAWN used **99.0% fewer tokens** overall and **98.4% fewer** after
+excluding calls classified as final reporting. The hand-coded workflow
+achieved similar savings. In a separate test, removing the ledger
 route from YAWN's registry cost it three recoverable payments. The
 hand-coded workflow and tool loop recovered in all three.
 [Three-way live evaluation and reproduction commands](docs/three-way-live-evaluation-v1.md)
@@ -107,6 +108,17 @@ approval. YAWN then got six held-out decisions right with zero model tokens
 during replay. The direct model baseline also got six right and used 3,166
 tokens. Human review time is unmeasured.
 [Policy revision results and reproduction commands](docs/governed-policy-live-v1.md)
+
+### What it takes to maintain
+
+Token savings are one part of the cost. Developers still have to describe
+what each tool can do, keep those descriptions and policy rules current,
+and test how the planner behaves when they change. YAWN missed recoverable
+payments when a working ledger tool was absent from its registry. The
+hand-coded workflow also needs updates as procedures change. The tool
+loop needs someone to maintain its tools, prompts, and guards. The trials
+measured token use and outcomes. How much engineering and review time each
+approach needs over repeated changes is still open.
 
 ## Explore the project
 
