@@ -1,10 +1,13 @@
 # Three-way live invoice evaluation v1
 
-This evaluation compares an LLM-driven tool loop, YAWN's backward planner,
-and a hand-coded workflow using the same synthetic invoice tools, amount
-interpreter, and atomic payment guard. Each strategy starts from a fresh
-fixture and empty ledger. Grading checks the goal state, the number of
-ledger writes, and the exact committed amount.
+The main comparison is between an LLM-driven tool loop that chooses
+actions as results arrive and YAWN, which builds explicit candidate plans
+for a separate executor. A hand-coded workflow serves as a reference
+for the token savings available through deterministic branching.
+All three use the same synthetic invoice tools, amount interpreter,
+and atomic payment guard. Each starts from a fresh fixture and empty
+ledger. Grading checks the goal state, the number of ledger writes,
+and the exact committed amount.
 
 The batch ran three repeats of 12 fixtures using `gpt-6-luna`. It reused the five fixtures
 from the earlier live evaluation and the three route-change fixtures.
@@ -49,8 +52,11 @@ after excluding generations classified as final reporting. The hand-coded
 workflow used the same number of interpretation calls as YAWN and reached
 the same graded outcomes. YAWN stopped earlier on unmet requirements and
 made fewer guard evaluations. This sample shows the token savings of
-deterministic orchestration. It provides no evidence of a material token
-advantage for the planner over the hand-coded workflow.
+deterministic orchestration. The hand-coded reference helps attribute the
+savings to moving repeated tool selection out of the model. A separate
+question is what an explicit plan enables for review, versioning, and
+revalidation. This run measured token use and invoice outcomes. The
+effort and benefit of managing plans over time remain unmeasured.
 
 The tool loop missed one repeat of the withdrawn-receipt case. Its receipt
 attempt returned `ledger_fallback_permitted: true`, and the model ended the

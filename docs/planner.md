@@ -154,6 +154,13 @@ outcome. In the payment demo, the simulated ledger write establishes the
 `Paid` goal after the guard passes.
 [Payment walkthrough](../README.md#follow-one-invoice)
 
+Each candidate is an in-memory plan artifact. It records the conditions,
+dependencies, concrete arguments, and rule or tool versions selected at
+planning time. You can inspect it separately from the actions that ran.
+When evidence changes, the execution trace records what was checked and
+which route was used. Saving plans across runs and tracking when they need
+revalidation are possible extensions of that separation.
+
 For the search and evidence semantics, see
 [Planner.cs](../src/Yawn.Core/Planner.cs),
 [Evidence.cs](../src/Yawn.Core/Evidence.cs), and the

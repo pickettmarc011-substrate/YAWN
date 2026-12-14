@@ -11,15 +11,17 @@ instead. If the vendor has been suspended in the meantime, payment needs
 to stop either way. The software has to decide what to check next as the
 evidence changes.
 
-YAWN is a .NET 10 research prototype that tests how to make those decisions.
+YAWN is a .NET 10 research prototype that separates planning from execution.
 In a tool-calling loop, a large language model (LLM) can choose the next tool
-after each result. YAWN starts with a goal, works backward through rules for
-that job, and checks the evidence as it goes. It can still use a model to
-interpret an ambiguous invoice or draft a rule for review.
+after each result. YAWN works backward from a goal and produces an explicit
+plan before carrying out the planned steps. The plan records the steps, how
+they depend on one another, and the rules and tools they use. The executor
+checks current evidence as it goes. A model can still help interpret an
+ambiguous invoice or draft a rule for review.
 
 In the live invoice comparison, YAWN used **831 model tokens** over 30 runs
-with all routes registered. The LLM tool loop used **83,671**. A hand-coded
-workflow used **850**, which helps explain where the savings came from.
+with all routes registered. The LLM tool loop used **83,671**. Excluding
+calls classified as final reporting, the loop used **51,013**.
 All invoices, approvals, and payments in the project are simulated.
 
 ## Follow one invoice
@@ -80,11 +82,11 @@ Run the test suite with `dotnet test`.
 
 ## What the live experiments found
 
-The three strategies shared the invoice tools, the model-backed amount
-interpreter, and the payment guard. The tool loop asked the model to pick the
-next tool, YAWN searched registered rules and tools for a route to the goal,
-and the hand-coded workflow followed explicit branches. The grader checked
-the final goal and the number and amount of simulated payments.
+The main comparison is between the LLM tool loop, which chooses the next
+tool as results arrive, and YAWN, which builds a plan for the executor to
+follow. A hand-coded workflow gives a reference point for how much model
+usage ordinary branching code can save. All three shared the invoice
+tools, the model-backed amount interpreter, and the payment guard.
 
 | Strategy | Expected outcomes matched | Model tokens |
 | --- | ---: | ---: |
@@ -95,10 +97,11 @@ the final goal and the number and amount of simulated payments.
 These 30 runs per strategy cover ten synthetic cases with all routes
 registered. The tool loop used about **100 times as many tokens** as YAWN.
 YAWN used **99.0% fewer tokens** overall and **98.4% fewer** after
-excluding calls classified as final reporting. The hand-coded workflow
-achieved similar savings. In a separate test, removing the ledger
-route from YAWN's registry cost it three recoverable payments. The
-hand-coded workflow and tool loop recovered in all three.
+excluding calls classified as final reporting. The hand-coded reference
+shows that choosing the next step in code can yield similar token savings.
+In a separate test, removing the ledger route from YAWN's registry cost it
+three recoverable payments. The hand-coded workflow and tool loop recovered
+in all three.
 [Three-way live evaluation and reproduction commands](docs/three-way-live-evaluation-v1.md)
 
 Another experiment changed the policy. Partial payments now required an
@@ -108,6 +111,24 @@ approval. YAWN then got six held-out decisions right with zero model tokens
 during replay. The direct model baseline also got six right and used 3,166
 tokens. Human review time is unmeasured.
 [Policy revision results and reproduction commands](docs/governed-policy-live-v1.md)
+
+### Why keep the plan separate?
+
+An explicit plan gives you something to inspect before actions run. For
+the invoice, you can see the receipt and ledger routes, which checks
+they share, and which rule or tool version each step uses. If a receipt
+disappears after planning, the executor can see which route lost its
+support and check whether the other candidate is still usable.
+
+Backward planning is how YAWN builds the plan. Another planner could
+produce the same kind of artifact for an executor to use.
+
+The longer-term goal is to make those plans manageable artifacts. You
+could save and compare them, trace the rules and tools that produced
+them, and flag plans for revalidation when a policy or tool changes.
+Today YAWN builds candidate graphs in memory and traces execution.
+The policy experiment exercises validation, approval, and retirement
+for rules. A persistent plan catalog is future work.
 
 ### What it takes to maintain
 
