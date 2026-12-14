@@ -173,6 +173,9 @@ payment guard still requires a separate exact-amount approval.
 [Responses API Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
 describes the interpretation response format.
 
+The [first live pilot](docs/first-live-pilot.md) records the code revision,
+protocol, budgets, and observed results.
+
 ## Semantics and implementation decisions
 
 - The C# registry validates predicate signatures, nominal types, and binding
