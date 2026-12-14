@@ -1,103 +1,99 @@
 # How the YAWN planner works
 
-The planner starts with a goal such as “invoice INV-1042 is ready for
-review.” It works backward to find what could establish that goal, then
-checks which of those requirements already have evidence. The result is a
-set of candidate plans. Each one shows the facts it can use, the steps
-that might establish missing facts, and any dependencies it could not
-resolve.
+**The planner’s job is to figure out what could achieve a goal.** For an
+invoice review, that means finding a route the system can take, identifying
+which requirements already have evidence, and showing what still needs to
+be checked. The executor then carries out the plan and verifies the outcome.
 
-Try the planning-only demo from the repository root. It runs locally with
-synthetic evidence and needs no API key.
+In a typical **LLM tool-calling loop**, the application gives the model a
+goal and a set of tools. The model chooses a call, the application runs it,
+and the result goes back to the model to decide what to do next.
+[OpenAI’s tool-calling flow](https://developers.openai.com/api/docs/guides/function-calling#the-tool-calling-flow)
+
+Before LLMs, **workflow software** could follow a process defined in advance.
+For an invoice, a developer might write a receipt branch and a separate
+ledger fallback. **Classical AI planners** took another approach. As early as
+1971, STRIPS searched for actions that could achieve a goal using descriptions
+of what those actions required and what they could change.
+[The Workflow Reference Model](https://www.aiai.ed.ac.uk/project/wfmc/ARCHIVE/DOCS/refmodel/rmv1-16.html) · [Fikes and Nilsson’s STRIPS paper](https://ijcai.org/proceedings/1971/63)
+
+YAWN uses the search approach for known procedures. A developer registers
+rules and tools with their requirements and possible results. Given an
+invoice and its evidence, the planner assembles routes from those pieces.
+The surrounding application can still use a model for jobs such as
+interpreting an ambiguous invoice.
+
+## One invoice, two possible routes
+
+Start with invoice **INV-1042** from vendor **V-7**. The receipt and ledger
+both match. The last vendor authorization has expired, so the system still
+needs to check whether V-7 is authorized. The goal for this demo is
+`ReadyForReview(INV-1042)`.
+
+The two arrows from the goal show **alternative routes**. From there, read
+each arrow as **“depends on”**. Node 3 needs all three boxes it points to,
+and so does node 5. The numbers match the nodes printed by the offline demo.
+
+```mermaid
+flowchart TD
+    G["Goal · INV-1042 ready for review<br/>Current evidence: Unknown"]
+    N3["3 · Receipt review rule<br/>receipt-review@1 · cost 0"]
+    N5["5 · Ledger comparison<br/>compare-ledger@1 · cost 3"]
+    N2["2 · Receipt matches INV-1042<br/>Evidence: Supported"]
+    N0["0 · INV-1042 belongs to V-7<br/>Evidence: Supported"]
+    N1["1 · Check vendor register for V-7<br/>check-vendor-register@1 · cost 1<br/>Authorization evidence: NotCurrent"]
+    N4["4 · Ledger matches INV-1042<br/>Evidence: Supported"]
+    G -->|receipt route · total 1| N3
+    G -->|ledger route · total 4| N5
+    N3 --> N2
+    N3 --> N0
+    N3 --> N1
+    N5 --> N0
+    N5 --> N1
+    N5 --> N4
+```
+
+1. **Start at the goal and find nodes 3 and 5.** The planner has no current
+   evidence that INV-1042 is ready. It finds the receipt rule and the ledger
+   comparison because each declares the same result, `ReadyForReview`.
+   Matching the goal fills in `INV-1042` as the invoice for both routes.
+2. **Follow each route’s arrows.** Nodes **0** and **1** are shared. Node 0
+   already has evidence linking INV-1042 to V-7. Node 1 is a planned
+   lookup because V-7’s previous authorization is stale. The receipt
+   route also needs node **2**, the receipt match. The ledger route needs
+   node **4**, the ledger match. Both matches have evidence in this run.
+3. **Rank the two routes.** Both routes cover all their requirements, so
+   cost breaks the tie. The receipt route costs **1** for node 1. The
+   ledger route costs **4** for node 1 plus the comparison at node 5.
+   The tool contracts supply these weights. The receipt rule costs zero.
+
+## See the same nodes in the demo
+
+From the repository root, run the planning-only demo. It uses synthetic
+evidence and requires no API key.
 
 ```sh
 dotnet run --project src/Yawn.Demo -- demo --offline
 ```
 
-## What the planner gets
-
-| Input | In the invoice demo |
-| --- | --- |
-| **A concrete goal** | `ReadyForReview(INV-1042:invoice)`. The invoice ID and its type are already known. |
-| **Evidence with timestamps** | The invoice belongs to vendor V-7, the receipt matches, the ledger matches, and the previous authorization has expired. |
-| **Registered rules and capabilities** | A rule says when a matching receipt establishes readiness. A ledger comparison can establish readiness through another route. A vendor-register check can gather authorization evidence. |
-
-A **rule** draws a conclusion when its conditions hold. A **capability**
-describes a step the system can run, including its required conditions and
-possible effects. The planner calls either one a **producer** when it can
-help establish a requested condition.
-
-## How it finds two routes
-
-The search starts at `ReadyForReview` and follows the arrows toward its
-requirements. Within each route, all three requirements must hold.
-
-```mermaid
-flowchart TD
-    G["Ready for review: INV-1042"]
-    R["Receipt review rule"]
-    L["Ledger comparison"]
-    I["Invoice belongs to V-7"]
-    A["Vendor V-7 is authorized"]
-    M["Receipt matches"]
-    B["Ledger matches"]
-    O["Read vendor register"]
-    G --> R
-    G --> L
-    R --> I
-    R --> A
-    R --> M
-    L --> I
-    L --> A
-    L --> B
-    A --> O
-```
-
-1. **Check the goal.** At the start, the evidence for readiness is
-   `Unknown`. The planner looks up producers whose conclusion or declared
-   effect matches `ReadyForReview`.
-2. **Fill in the arguments.** Both producers have a variable named
-   `invoice`. Matching the goal binds it to `INV-1042`. For a variable
-   still open, the planner can use an explicit input or enumerate known
-   values of the required type. In this fixture the vendor domain has one
-   value, `V-7`. The invoice-to-vendor evidence still has to support that
-   binding.
-3. **Repeat for each requirement.** The invoice-to-vendor link and the two
-   matches already have evidence. Authorization is `Unknown` because the
-   previous observation expired. The planner finds
-   `check-vendor-register@1` as a possible source of fresh evidence and
-   places that step in both candidates.
-4. **Return the dependency graphs.** Both candidates represent all their
-   dependencies. The receipt route costs **1** for the vendor lookup.
-   The ledger route costs **4** for the same lookup plus the ledger
-   comparison. These are weights defined in the contracts. The rule and
-   existing evidence add zero to the cost.
-
-## What the output tells you
-
-The default run prints this abbreviated portion of the receipt candidate.
+Here are the key lines from that run. The dependency list for node 3
+matches its arrows above. Node 5 has its own dependency list.
 
 ```text
 Candidate 1: cost 1, all dependencies represented
-  1: Observe check-vendor-register@1 -> Authorized(V-7:vendor) (NotCurrent)
-     May acquire evidence for this condition.
   3: Rule receipt-review@1 -> ReadyForReview(INV-1042:invoice) (Missing)
      Dependencies: 0, 1, 2
+Candidate 2: cost 4, all dependencies represented
+  5: Compute compare-ledger@1 -> ReadyForReview(INV-1042:invoice) (Missing)
+     Dependencies: 0, 1, 4
 Goal evidence after planning: Unknown
 ```
 
-Node 3 depends on nodes 0, 1, and 2. They represent the invoice-to-vendor
-link, the vendor register lookup, and the receipt match. `@1` is the
-registered version of a rule or capability. `NotCurrent` describes the
-authorization evidence at planning time. `Missing` describes the readiness
-evidence at that same time.
-
-**All dependencies represented** means each requirement has supporting
-evidence or a planned step that could establish it. Here the vendor lookup
-is still pending. During execution the register could return current
-authorization, explicit suspension, or an inconclusive result. The
-executor checks what actually comes back before verifying readiness.
-Finding the route leaves the goal evidence `Unknown`.
+**All dependencies represented** means each requirement has evidence or
+a planned step. Both candidates still need node 1 to run. The vendor
+register might confirm authorization or report a suspension, and only
+execution can find out which. That is why the goal evidence at the bottom
+of the trace is still `Unknown`.
 
 ## What changes when the receipt is missing?
 
@@ -105,11 +101,11 @@ Finding the route leaves the goal evidence `Unknown`.
 dotnet run --project src/Yawn.Demo -- demo --offline --missing-receipt
 ```
 
-There is no receipt evidence in this fixture and no registered step that
-can supply it. The receipt candidate keeps an `Unresolved` node for
-`ReceiptMatched`. The ledger candidate comes first even though it costs
-more. The planner ranks candidates with all dependencies represented
-ahead of incomplete ones, then sorts by cost and discovery order.
+Node **2** now has no receipt evidence and no registered step can supply
+it. The planner marks that node `Unresolved`. This changes the ranking.
+The ledger candidate at node **5** comes first because it still covers
+every requirement. The planner ranks complete dependency graphs first,
+then sorts by cost and discovery order.
 
 An absent receipt leaves the match `Unknown`. Evidence that the receipt
 disagrees with the invoice can make the match `Unsatisfied`. The executor
