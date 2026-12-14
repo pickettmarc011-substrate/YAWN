@@ -261,7 +261,8 @@ of the export. Build from a clean commit when collecting research results.
 - The registry selects one active version per capability or rule ID. Rules in
   this milestone are authored with the fixture. A rule's conclusion is a
   planning target supported by its premise, and planning leaves the evidence
-  store untouched. The governance lifecycle belongs to a later stage.
+  store untouched. The partial-payment trial exercises the governance lifecycle
+  with a versioned rule and explicit scripted approval.
 - The planner uses predicate and polarity to index possible producers. It
   matches typed effects, then fills remaining variables from supplied inputs
   or ordinally enumerated finite domains. It merges identical subplans within
@@ -282,3 +283,35 @@ of the export. Build from a clean commit when collecting research results.
 The complete research design and implementation sequence are in
 [ARCHITECTURE.md](ARCHITECTURE.md), [EXPERIMENT.md](EXPERIMENT.md), and
 [IMPLEMENTATION.md](IMPLEMENTATION.md).
+
+## Governed partial-payment rule
+
+```sh
+dotnet run --project src/Yawn.Demo -- learn --offline
+dotnet run --project src/Yawn.Demo -- learn --offline --scripted-approval --record learning-trial.json
+```
+
+An offline model stub produces a JSON proposal against one authoritative
+synthetic policy. The proposal names its prerequisites, conclusion, policy
+version, policy digest, and proposer. The validator compiles the proposal
+into the typed registry and checks independent positive and negative
+fixtures. The default command stops with a validated, inactive proposal.
+`--scripted-approval` records a separate demo reviewer and approves the
+exact proposal digest. Policy replacement retires the published rule and
+requires a fresh evidence snapshot.
+
+The rule concerns partial-payment eligibility. It derives a quote only
+when a linked and authorized vendor has a confirmed partial receipt
+covered by the active policy. The amount is received units times unit
+price in cents. Separate probes submit that quote to the existing
+simulated payment guard, where missing or inexact approval, suspension,
+and unknown payment history each leave the ledger empty.
+
+The held-out trial changes invoice, vendor, quantity, and unit price. The
+scripted baseline, hand-coded workflow and YAWN read the same synthetic
+policy and observations. The report shows cold, published, and retired
+outcomes alongside scripted proposal and decision calls. The workflow is
+already written to evaluate this policy and executes without per-case edits.
+This demonstrates the publication and reuse mechanics offline. The optional
+JSON record includes validation and lifecycle events, reviewer provenance,
+held-out outcomes, and guard checks.

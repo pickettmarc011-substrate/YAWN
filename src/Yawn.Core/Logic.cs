@@ -62,6 +62,15 @@ public abstract record Expression
 {
     private Expression() { }
 
+    public Expression Bind(IReadOnlyDictionary<string, Term> bindings) => this switch
+    {
+        Atom atom => new Atom(atom.Condition.Bind(bindings)),
+        And and => new And(and.Left.Bind(bindings), and.Right.Bind(bindings)),
+        Or or => new Or(or.Left.Bind(bindings), or.Right.Bind(bindings)),
+        Not not => new Not(not.Operand.Bind(bindings)),
+        _ => throw new InvalidOperationException("Unknown expression kind.")
+    };
+
     public sealed record Atom(Condition Condition) : Expression;
     public sealed record And(Expression Left, Expression Right) : Expression;
     public sealed record Or(Expression Left, Expression Right) : Expression;

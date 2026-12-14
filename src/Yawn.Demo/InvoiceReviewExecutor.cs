@@ -74,7 +74,7 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
         {
             var rule = registry.Rules.Single(item => item.Id == InvoiceFixture.ReceiptRuleId);
             var bindings = BindInputs(rule.Parameters);
-            return VerifyBound(rule.Id, rule.Version, null, rule.Conclusion.Bind(bindings), Bind(rule.Premise, bindings), bindings);
+            return VerifyBound(rule.Id, rule.Version, null, rule.Conclusion.Bind(bindings), rule.Premise.Bind(bindings), bindings);
         }
         if (route == ReviewRoute.Ledger)
         {
@@ -130,7 +130,7 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
             var rule = registry.Rules.Single(item => item.Id == InvoiceFixture.ReceiptRuleId);
             if (root.Kind == PlanNodeKind.Rule && root.ProducerVersion == rule.Version &&
                 rule.Conclusion.Bind(root.Bindings).Equals(root.Condition))
-                return (root, Bind(rule.Premise, root.Bindings), dependencies);
+                return (root, rule.Premise.Bind(root.Bindings), dependencies);
         }
         if (root.ProducerId == InvoiceFixture.LedgerId)
         {
@@ -146,14 +146,6 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
     private static Expression BindRequirements(CapabilityContract contract, ImmutableSortedDictionary<string, Term> bindings) =>
         contract.Requires.Select(condition => (Expression)new Expression.Atom(condition.Bind(bindings)))
             .Aggregate((left, right) => new Expression.And(left, right));
-
-    private static Expression Bind(Expression expression, ImmutableSortedDictionary<string, Term> bindings) =>
-        expression switch
-        {
-            Expression.Atom atom => new Expression.Atom(atom.Condition.Bind(bindings)),
-            Expression.And and => new Expression.And(Bind(and.Left, bindings), Bind(and.Right, bindings)),
-            _ => throw new InvalidOperationException("Receipt review requires a conjunction of conditions.")
-        };
 
     internal static IEnumerable<Condition> Conjuncts(Expression expression) => expression switch
     {
