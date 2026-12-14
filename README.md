@@ -143,6 +143,8 @@ approach needs over repeated changes is still open.
 
 ## Explore the project
 
+- [Entity graph](docs/entity-graph.md) shows the types and concrete examples
+  for invoice evidence, plans, approvals, payments, and published rules.
 - [How the planner works](docs/planner.md) introduces backward chaining
   and constraints, then follows both review routes through the demo.
 - [Demo and evaluation guide](docs/running-yawn.md) covers approval, retry,

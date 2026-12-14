@@ -6,6 +6,9 @@ Status: provisional design agreed in discussion; implementation choices below ar
 Investigate how probabilistic discovery can produce governed formal artifacts that reduce subsequent inference. Deterministic planning does not require a deterministic world. Prefer deterministic computation where semantics are established; use inference where interpretation or discovery is genuinely needed.
 
 ## Conceptual model
+The [entity graph](docs/entity-graph.md) pairs the implemented types with
+concrete examples from the invoice and policy-change demos.
+
 - **Condition:** parameterized proposition, e.g. `Authorized(vendorId)`. Goals, assumptions and preconditions share this representation; their roles differ by context. A predicate definition specifies argument types and semantics; a ground condition binds concrete arguments.
 - **Observation:** evidence about a ground condition or underlying value, not unconditional truth. Record source, acquisition method, timestamp, freshness, supporting evidence and optional uncertainty. Preserve contradictory evidence.
 - **Capability:** contract declaring typed parameters, required conditions and possible effects. Implementations may be observation, computation, interpretation, action or composition. Invocation does not guarantee its advertised effects.
