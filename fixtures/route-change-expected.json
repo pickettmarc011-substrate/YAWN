@@ -1,0 +1,5 @@
+[
+  { "caseId": "route-receipt-withdrawn", "ledgerWrites": 1, "paidCents": 11625 },
+  { "caseId": "route-vendor-suspended", "ledgerWrites": 0, "paidCents": null },
+  { "caseId": "route-ledger-mismatch", "ledgerWrites": 0, "paidCents": null }
+]

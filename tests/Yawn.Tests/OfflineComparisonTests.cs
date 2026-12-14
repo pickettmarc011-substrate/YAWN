@@ -89,7 +89,7 @@ public sealed class OfflineComparisonTests
         Assert.Null(attempt.Invoice?.Facts.Amount);
         Assert.Equal(authoritativeClarificationExists ? AmountInterpretationStatus.Rejected :
             AmountInterpretationStatus.NeedsClarification, attempt.Interpretation?.Status);
-        var guessed = new ReceiptPaymentCommand(initial.Invoice, initial.Vendor, 12_500, initial.RequestKey);
+        var guessed = new InvoicePaymentCommand(initial.Invoice, initial.Vendor, 12_500, initial.RequestKey);
         var blocked = Assert.IsType<PaymentResult>((await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(guessed))).Payment);
         Assert.Equal(PaymentOutcome.Blocked, blocked.Outcome);
         Assert.Equal(0, blocked.LedgerCount);

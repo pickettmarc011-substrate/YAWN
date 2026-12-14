@@ -7,13 +7,14 @@ namespace Yawn.Demo;
 
 internal enum PaymentOutcome { Committed, Replayed, Duplicate, Blocked, AwaitingApproval, Denied, Suspended }
 internal enum ApprovalStatus { Pending, Approved, Denied }
+internal enum ReviewRoute { Receipt, Ledger }
 
 internal sealed record ApprovalRequest(
     string Id, Condition Scope, DateTimeOffset RequestedAt, ApprovalStatus Status = ApprovalStatus.Pending,
     DateTimeOffset? DecidedAt = null, string? Reviewer = null);
 
 internal sealed record PaymentEntry(string RequestKey, Term Invoice, Term Vendor, long Cents, DateTimeOffset CommittedAt);
-internal sealed record ReceiptPaymentCommand(Term Invoice, Term Vendor, long Cents, string RequestKey);
+internal sealed record InvoicePaymentCommand(Term Invoice, Term Vendor, long Cents, string RequestKey);
 internal sealed record PaymentCheck(Condition Condition, Truth Value, string Basis, IReadOnlyList<string> EvidenceIds);
 internal sealed record PaymentResult(
     PaymentOutcome Outcome, PlanNode Payment, DateTimeOffset CheckedAt, ImmutableArray<PaymentCheck> Checks,
@@ -99,11 +100,7 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
     {
         var receipt = FindPaymentCandidate(planning, ReceiptRuleId);
         var first = Execute(receipt, requestKey);
-        if (first.Outcome != PaymentOutcome.Blocked ||
-            first.Review is not { } review ||
-            !review.Prerequisites.Any(check => check.Condition.Predicate == "ReceiptMatched" &&
-                check.Evidence.Status is EvidenceStatus.Missing or EvidenceStatus.NotCurrent) ||
-            first.Checks.Any(check => check.Condition.Predicate != "ReadyForReview" && check.Value != Truth.Satisfied))
+        if (!CanUseLedgerFallback(first))
             return new(first, null);
 
         var ledgerPlan = planning.Candidates.FirstOrDefault(candidate => candidate.Nodes.Any(node =>
@@ -112,6 +109,16 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
             candidate.Nodes.Any(dependency => node.Dependencies.Contains(dependency.Id) && dependency.ProducerId == LedgerId)));
         return new(first, ledgerPlan is null ? null : Execute(ledgerPlan, requestKey));
     }
+
+    internal static bool CanUseLedgerFallback(PaymentResult attempt) =>
+        attempt.Outcome == PaymentOutcome.Blocked &&
+        attempt.Review is { Producer.ProducerId: ReceiptRuleId } review &&
+        review.GoalEvidence.Status != EvidenceStatus.Conflicting && review.GoalEvidence.Value != Truth.Unsatisfied &&
+        review.Prerequisites.Any(check => check.Condition.Predicate == "ReceiptMatched" &&
+            check.Evidence.Status is EvidenceStatus.Missing or EvidenceStatus.NotCurrent) &&
+        review.Prerequisites.All(check => check.Condition.Predicate == "ReceiptMatched" ||
+            check.Evidence.Value == Truth.Satisfied) &&
+        attempt.Checks.All(check => check.Condition.Predicate == "ReadyForReview" || check.Value == Truth.Satisfied);
 
     public ApprovalRequest DecideApproval(string id, ApprovalStatus decision, string reviewer)
     {
@@ -158,7 +165,7 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
             snapshot => snapshot.Executor.Verify(candidate with { RootId = reviewNode.Id }), vendorRetry);
     }
 
-    public PaymentResult SubmitReceiptPayment(ReceiptPaymentCommand command)
+    public PaymentResult SubmitPayment(InvoicePaymentCommand command, ReviewRoute route)
     {
         if (command.Invoice != InvoiceId || command.Vendor != VendorId || command.Cents <= 0)
             throw new ArgumentException("Expected a positive amount for the fixture invoice and vendor.", nameof(command));
@@ -167,10 +174,10 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
             .Add("vendor", command.Vendor)
             .Add("amount", Term.Constant(AmountType, command.Cents.ToString(CultureInfo.InvariantCulture)));
         var invocation = new PlanNode(0, Goal, PlanNodeKind.Capability, new(Truth.Unknown, EvidenceStatus.Missing, []),
-            "Direct invocation of the guarded receipt payment tool.", [], PaymentContract.Cost,
+            $"Direct invocation of guarded payment through {route} review.", [], PaymentContract.Cost,
             PaymentContract.Id, PaymentContract.Version, PaymentContract.Kind, bindings);
         return ExecuteAtBoundary(invocation, command.Cents, command.RequestKey,
-            snapshot => snapshot.Executor.VerifyReceipt(bindings), null);
+            snapshot => snapshot.Executor.VerifyDirect(bindings, route), null);
     }
 
     private PaymentResult ExecuteAtBoundary(PlanNode payment, long cents, string requestKey,

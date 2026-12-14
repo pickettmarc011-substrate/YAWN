@@ -16,7 +16,7 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
     };
 
     public void Start(string mode, string fixtureSet, string? model = null, OpenAiBudget? budget = null,
-        int? runDeadlineSeconds = null, LiveBatchBudget? batchBudget = null)
+        int? runDeadlineSeconds = null, LiveBatchBudget? batchBudget = null, int strategiesPerCase = 2)
     {
         var version = typeof(ComparisonTraceWriter).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion;
@@ -27,7 +27,7 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
             recordedAt = DateTimeOffset.UtcNow,
             assemblyVersion = version,
             buildRevision = version?.Split('+', 2).Skip(1).FirstOrDefault(),
-            mode, fixtureSet, model, budget, runDeadlineSeconds, batchBudget,
+            mode, fixtureSet, model, budget, runDeadlineSeconds, batchBudget, strategiesPerCase,
             toolCallLimit = InvoiceToolSession.MaxToolCalls,
             fixtureClockStart = InvoiceFixture.PlanningTime,
             policy = new
@@ -69,6 +69,11 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
                     arguments = new { invoice = submit.Command.Invoice.Value, vendor = submit.Command.Vendor.Value,
                         submit.Command.Cents, requestId = submit.Command.RequestKey };
                     break;
+                case InvoiceToolCall.SubmitLedgerPayment submit:
+                    tool = "submit-ledger-payment";
+                    arguments = new { invoice = submit.Command.Invoice.Value, vendor = submit.Command.Vendor.Value,
+                        submit.Command.Cents, requestId = submit.Command.RequestKey };
+                    break;
                 default:
                     throw new InvalidOperationException("Unknown comparison tool.");
             }
@@ -94,9 +99,15 @@ internal sealed class ComparisonTraceWriter(TextWriter output)
         });
     }
 
-    public void WriteBatch(long plannedPairs, long attemptedPairs, bool budgetStopped, long modelCalls,
-        long inputCounts, long budgetTokens) =>
-        Write(new { kind = "batch", plannedPairs, attemptedPairs, budgetStopped, modelCalls, inputCounts, budgetTokens });
+    public void WriteBatch(long plannedGroups, long attemptedGroups, int strategiesPerCase, bool budgetStopped,
+        long modelCalls, long inputCounts, long budgetTokens) =>
+        Write(new
+        {
+            kind = "batch", plannedGroups, attemptedGroups, strategiesPerCase,
+            plannedPairs = strategiesPerCase == 2 ? plannedGroups : (long?)null,
+            attemptedPairs = strategiesPerCase == 2 ? attemptedGroups : (long?)null,
+            budgetStopped, modelCalls, inputCounts, budgetTokens
+        });
 
     private void Write<T>(T row)
     {

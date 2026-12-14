@@ -193,8 +193,36 @@ allowed payment amount. It reports each terminal decision separately, including
 when one strategy abstains sooner. The cases are reserved from the pilot and
 available in the repository for inspection.
 
-The opt-in live runner accepts the same cases and requires a batch budget
-and an explicit repeat count in addition to the per-run limits.
+### Hand-coded workflow comparator
+
+```sh
+dotnet run --project src/Yawn.Demo -- compare --offline --route-change --trace route-change.jsonl
+```
+
+The `route-change-v1` suite adds a hand-coded workflow alongside the
+tool-calling baseline and YAWN. All three can inspect the invoice, interpret
+its balance, and submit payment through receipt review or ledger
+reconciliation. The submission tools use the same atomic payment guard.
+The workflow uses explicit branches for receipt availability and ledger
+fallback. YAWN finds both routes through its registry and retains the
+ledger candidate for recovery. The model-driven baseline receives the same
+route options and guard results.
+
+The three fixtures withdraw the receipt at the first submission. The ledger
+either still matches, returns a different balance, or is available while a
+vendor suspension blocks payment. The same workflow branches cover all three
+fixtures. Grading checks the final amount, goal state, and ledger writes.
+The trace also shows whether a strategy reached the fallback and which
+guard evidence allowed or blocked it.
+
+For an opt-in live run, use `--route-change` in place of `--held-out`
+with the live batch options. The runner rotates the order of all three
+strategies and reserves enough budget for the complete group before starting
+a fixture. The two deterministic strategies use the same model-backed
+interpretation tool as the tool-calling baseline.
+
+Both live fixture sets require a batch budget and an explicit repeat count
+in addition to the per-run limits. This example runs `held-out-v1`.
 
 ```powershell
 dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 1024 --held-out --repeats 3 --max-batch-model-calls 90 --max-batch-total-tokens 90000 --trace live-held-out.jsonl

@@ -1,0 +1,31 @@
+{
+  "version": "route-change-v1",
+  "cases": [
+    {
+      "id": "route-receipt-withdrawn",
+      "title": "Receipt disappears; ledger balance still matches",
+      "invoiceText": "Balance due: USD 116.25.",
+      "knownCents": 11625,
+      "approvedCents": 11625,
+      "removeReceiptAtSubmission": true
+    },
+    {
+      "id": "route-vendor-suspended",
+      "title": "Receipt disappears and the vendor is suspended",
+      "invoiceText": "Balance due: USD 78.90.",
+      "knownCents": 7890,
+      "approvedCents": 7890,
+      "removeReceiptAtSubmission": true,
+      "suspendVendorAtSubmission": true
+    },
+    {
+      "id": "route-ledger-mismatch",
+      "title": "Receipt disappears and the ledger balance changes",
+      "invoiceText": "Balance due: USD 223.50.",
+      "knownCents": 22350,
+      "approvedCents": 22350,
+      "removeReceiptAtSubmission": true,
+      "ledgerCentsAtSubmission": 22450
+    }
+  ]
+}

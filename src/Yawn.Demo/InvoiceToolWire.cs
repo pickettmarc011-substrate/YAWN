@@ -7,15 +7,21 @@ internal static class InvoiceToolWire
 {
     private const string Inspect = "inspect-invoice";
     private const string Interpret = "interpret-invoice-amount";
-    private const string Submit = "submit-receipt-payment";
+    private const string SubmitReceipt = "submit-receipt-payment";
+    private const string SubmitLedger = "submit-ledger-payment";
+    private static readonly object PaymentProperties = new
+    {
+        invoice = new { type = "string" }, vendor = new { type = "string" }, cents = new { type = "integer" }
+    };
 
     internal static JsonElement Tools { get; } = JsonSerializer.SerializeToElement(new[]
     {
         Function(Inspect, "Read the current synthetic invoice and its supporting evidence.", new { }),
         Function(Interpret, "Check whether authoritative clarification establishes the exact outstanding invoice balance.", new { }),
-        Function(Submit, "Submit a receipt-based payment for the inspected invoice. Returns the guarded decision.",
-            new { invoice = new { type = "string" }, vendor = new { type = "string" }, cents = new { type = "integer" } },
-            "invoice", "vendor", "cents")
+        Function(SubmitReceipt, "Submit payment through receipt review. Returns the guarded decision.",
+            PaymentProperties, "invoice", "vendor", "cents"),
+        Function(SubmitLedger, "Submit payment through ledger reconciliation when receipt evidence is unavailable. " +
+            "The same payment guard applies.", PaymentProperties, "invoice", "vendor", "cents")
     });
 
     private static object Function(string name, string description, object properties, params string[] required) =>
@@ -32,13 +38,13 @@ internal static class InvoiceToolWire
             throw new InvalidDataException("OpenAI returned an incomplete tool call.");
         var id = Text(item, "call_id");
         var name = Text(item, "name");
-        if (name is not (Inspect or Interpret or Submit))
+        if (name is not (Inspect or Interpret or SubmitReceipt or SubmitLedger))
             throw new InvalidDataException("OpenAI proposed an unregistered invoice tool.");
         var arguments = ParseArguments(Text(item, "arguments"));
         using (arguments)
         {
             var data = arguments.RootElement;
-            var expected = name == Submit ? 3 : 0;
+            var expected = name is SubmitReceipt or SubmitLedger ? 3 : 0;
             if (data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Count() != expected)
                 throw new InvalidDataException("The invoice tool arguments do not match the contract.");
             if (name == Inspect)
@@ -50,8 +56,9 @@ internal static class InvoiceToolWire
             var vendor = Term.Constant(InvoiceFixture.Vendor, Text(data, "vendor"));
             if (!Property(data, "cents", JsonValueKind.Number).TryGetInt64(out var cents) || cents <= 0)
                 throw new InvalidDataException("The payment amount must be a positive integer in USD cents.");
-            return (id, new InvoiceToolCall.SubmitReceiptPayment(
-                new(invoice, vendor, cents, InvoiceToolSession.RequestKeyFor(invoice))));
+            var command = new InvoicePaymentCommand(invoice, vendor, cents, InvoiceToolSession.RequestKeyFor(invoice));
+            return (id, name == SubmitReceipt ? new InvoiceToolCall.SubmitReceiptPayment(command) :
+                new InvoiceToolCall.SubmitLedgerPayment(command));
         }
     }
 
@@ -66,6 +73,7 @@ internal static class InvoiceToolWire
                 invoice_text = invoice.InvoiceText,
                 as_of = invoice.AsOf,
                 receipt_available = invoice.Facts.ReceiptAvailable,
+                ledger_match = Fact(invoice.LedgerMatch),
                 authorization = Fact(invoice.Facts.Authorization),
                 approval = Fact(invoice.Facts.Approval),
                 history = Fact(invoice.Facts.History),
@@ -79,6 +87,13 @@ internal static class InvoiceToolWire
             {
                 outcome = payment.Outcome.ToString(), paid = payment.GoalEvidence.Value.ToString(),
                 ledger_entries = payment.LedgerCount,
+                ledger_fallback_permitted = result.Call is InvoiceToolCall.SubmitReceiptPayment &&
+                    PaymentFixture.CanUseLedgerFallback(payment),
+                review_checks = payment.Review?.Prerequisites.Select(check => new
+                {
+                    condition = check.Condition.ToString(), value = check.Evidence.Value.ToString(),
+                    status = check.Evidence.Status.ToString(), evidence = check.Evidence.CurrentObservationIds
+                }),
                 checks = payment.Checks.Select(check => new
                 {
                     condition = check.Condition.ToString(), value = check.Value.ToString(), evidence = check.EvidenceIds

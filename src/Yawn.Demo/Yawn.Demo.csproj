@@ -3,7 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Yawn.Core\Yawn.Core.csproj" />
     <InternalsVisibleTo Include="Yawn.Tests" />
-    <None Include="..\..\fixtures\held-out*.json" Link="fixtures\%(Filename)%(Extension)"
+    <None Include="..\..\fixtures\*.json" Link="fixtures\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

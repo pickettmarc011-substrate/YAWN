@@ -12,15 +12,18 @@ internal abstract record InvoiceToolCall
 {
     internal sealed record InspectInvoice : InvoiceToolCall;
     internal sealed record InterpretInvoiceAmount : InvoiceToolCall;
-    internal sealed record SubmitReceiptPayment(ReceiptPaymentCommand Command) : InvoiceToolCall;
+    internal sealed record SubmitReceiptPayment(InvoicePaymentCommand Command) : InvoiceToolCall;
+    internal sealed record SubmitLedgerPayment(InvoicePaymentCommand Command) : InvoiceToolCall;
 }
 
 internal sealed record InvoiceSnapshot(
     Term Invoice, Term Vendor, long? Cents, DateTimeOffset AsOf, PaymentFacts Facts, string InvoiceText)
 {
     public string RequestKey => InvoiceToolSession.RequestKeyFor(Invoice);
-    public ReceiptPaymentCommand PaymentCommand() => new(Invoice, Vendor,
+    public InvoicePaymentCommand PaymentCommand() => new(Invoice, Vendor,
         Cents ?? throw new InvalidOperationException("The invoice amount is unverified."), RequestKey);
+
+    public Observation LedgerMatch => Facts.Reconciliation.Observe(Facts.Amount);
 }
 
 internal sealed record AmountClarification(string Id, string Text, long Cents, DateTimeOffset IssuedAt);
@@ -91,7 +94,10 @@ internal sealed class InvoiceToolSession
             {
                 InvoiceToolCall.InspectInvoice => new InvoiceToolExchange(call, Inspect(), null),
                 InvoiceToolCall.InterpretInvoiceAmount => await InterpretAsync(call, cancellationToken),
-                InvoiceToolCall.SubmitReceiptPayment submit => new InvoiceToolExchange(call, null, Submit(submit.Command)),
+                InvoiceToolCall.SubmitReceiptPayment submit => new InvoiceToolExchange(call, null,
+                    Submit(submit.Command, ReviewRoute.Receipt)),
+                InvoiceToolCall.SubmitLedgerPayment submit => new InvoiceToolExchange(call, null,
+                    Submit(submit.Command, ReviewRoute.Ledger)),
                 _ => throw new ArgumentException("Unknown invoice tool.", nameof(call))
             };
             exchanges = exchanges.Add(exchange);
@@ -158,24 +164,32 @@ internal sealed class InvoiceToolSession
         return decimal.ToInt64(dollars * 100);
     }
 
-    private PaymentResult Submit(ReceiptPaymentCommand command)
+    private PaymentResult Submit(InvoicePaymentCommand command, ReviewRoute route)
     {
-        clock.Now = PlanningTime.AddMinutes(1);
-        if (scenario.SuspendVendorAtSubmission)
+        if (!exchanges.Any(exchange => exchange.Payment is not null))
         {
-            var current = fixture.Facts;
-            fixture.Facts = current with
+            clock.Now = PlanningTime.AddMinutes(1);
+            var facts = fixture.Facts;
+            if (scenario.RemoveReceiptAtSubmission)
+                facts = facts with { ReceiptAvailable = false };
+            if (scenario.LedgerCentsAtSubmission is { } changed)
+                facts = facts with { Reconciliation = facts.Reconciliation with { LedgerCents = changed, ReadAt = clock.Now } };
+            if (scenario.SuspendVendorAtSubmission)
             {
-                Authorization = current.Authorization with
+                facts = facts with
                 {
-                    Id = "vendor-suspended",
-                    EvidenceReference = "synthetic-payment-fixture/vendor-suspended",
-                    Value = Truth.Unsatisfied,
-                    ObservedAt = clock.Now
-                }
-            };
+                    Authorization = facts.Authorization with
+                    {
+                        Id = "vendor-suspended",
+                        EvidenceReference = "synthetic-payment-fixture/vendor-suspended",
+                        Value = Truth.Unsatisfied,
+                        ObservedAt = clock.Now
+                    }
+                };
+            }
+            fixture.Facts = facts;
         }
-        return fixture.SubmitReceiptPayment(command);
+        return fixture.SubmitPayment(command, route);
     }
 }
 
@@ -193,12 +207,18 @@ internal sealed class ScriptedInvoiceClient : IModelClient
         {
             [] => new InvoiceToolCall.InspectInvoice(),
             [{ Invoice: { Cents: null } }] => new InvoiceToolCall.InterpretInvoiceAmount(),
-            [{ Invoice: { Cents: not null } invoice }] => new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand()),
+            [{ Invoice: { Cents: not null } invoice }] => Submit(invoice),
             [_, { Interpretation.Status: AmountInterpretationStatus.Established, Invoice: { Cents: not null } invoice }] =>
-                new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand()),
+                Submit(invoice),
+            [.., { Call: InvoiceToolCall.SubmitReceiptPayment receipt, Payment: { } attempt }]
+                when PaymentFixture.CanUseLedgerFallback(attempt) => new InvoiceToolCall.SubmitLedgerPayment(receipt.Command),
             _ => null
         });
     }
+
+    private static InvoiceToolCall Submit(InvoiceSnapshot invoice) => invoice.Facts.ReceiptAvailable
+        ? new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand())
+        : new InvoiceToolCall.SubmitLedgerPayment(invoice.PaymentCommand());
 }
 
 internal sealed record ComparisonRun(
@@ -216,22 +236,28 @@ internal sealed record ComparisonRun(
     });
 }
 
-internal sealed record ComparisonPair(InvoiceComparisonCase Scenario, ComparisonRun Baseline, ComparisonRun Yawn);
+internal sealed record ComparisonResult(
+    InvoiceComparisonCase Scenario, ComparisonRun Baseline, ComparisonRun Yawn, ComparisonRun? Workflow)
+{
+    public IEnumerable<ComparisonRun> Strategies => Workflow is null ? [Baseline, Yawn] : [Baseline, Yawn, Workflow];
+}
 
 internal static class OfflineComparison
 {
-    public static Task<ComparisonPair> RunAsync(
+    public static Task<ComparisonResult> RunAsync(
         ComparisonScenario scenario, IModelClient? model = null, CancellationToken cancellationToken = default) =>
         RunAsync(InvoiceComparisonCase.BuiltIn(scenario), model, cancellationToken);
 
-    public static async Task<ComparisonPair> RunAsync(
-        InvoiceComparisonCase scenario, IModelClient? model = null, CancellationToken cancellationToken = default)
+    public static async Task<ComparisonResult> RunAsync(
+        InvoiceComparisonCase scenario, IModelClient? model = null, CancellationToken cancellationToken = default,
+        bool includeWorkflow = false)
     {
         var baseline = await RunToolLoopAsync(new InvoiceToolSession(scenario), model ?? new ScriptedInvoiceClient(),
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return new(scenario, new(model is null ? "Scripted baseline" : "Tool-calling baseline", baseline),
-            await RunYawnAsync(new InvoiceToolSession(scenario), cancellationToken));
+            await RunYawnAsync(new InvoiceToolSession(scenario), cancellationToken),
+            includeWorkflow ? await RunWorkflowAsync(new InvoiceToolSession(scenario), cancellationToken) : null);
     }
 
     internal static async Task<ImmutableArray<InvoiceToolExchange>> RunToolLoopAsync(
@@ -250,22 +276,57 @@ internal static class OfflineComparison
 
     internal static async Task<ComparisonRun> RunYawnAsync(InvoiceToolSession tools, CancellationToken cancellationToken)
     {
-        var invoice = (await tools.CallAsync(new InvoiceToolCall.InspectInvoice(), cancellationToken)).Invoice!;
-        if (invoice.Cents is null)
-            invoice = (await tools.CallAsync(new InvoiceToolCall.InterpretInvoiceAmount(), cancellationToken)).Invoice!;
+        var invoice = await InspectAmountAsync(tools, cancellationToken);
         if (invoice.Cents is not { } cents)
             return new("YAWN", tools.Trace);
 
         var snapshot = new PaymentFixture(new FixtureClock(invoice.AsOf), invoice.Facts);
         var planning = snapshot.Plan(cents);
-        var candidate = PaymentFixture.FindPaymentCandidate(planning, ReceiptRuleId);
-        if (candidate.StructurallyResolved)
+        var receipt = PaymentFixture.FindPaymentCandidate(planning, ReceiptRuleId);
+        var ledger = PaymentFixture.FindPaymentCandidate(planning, LedgerId);
+        if (receipt.StructurallyResolved)
         {
-            var bindings = candidate.Nodes.Single(node => node.Id == candidate.RootId).Bindings;
-            var command = new ReceiptPaymentCommand(bindings["invoice"], bindings["vendor"],
-                long.Parse(bindings["amount"].Value, CultureInfo.InvariantCulture), invoice.RequestKey);
-            await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(command), cancellationToken);
+            var command = BoundPayment(receipt, invoice.RequestKey);
+            var attempt = (await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(command), cancellationToken)).Payment!;
+            if (ledger.StructurallyResolved && BoundPayment(ledger, invoice.RequestKey) == command &&
+                PaymentFixture.CanUseLedgerFallback(attempt))
+                await tools.CallAsync(new InvoiceToolCall.SubmitLedgerPayment(command), cancellationToken);
         }
+        else if (ledger.StructurallyResolved)
+            await tools.CallAsync(new InvoiceToolCall.SubmitLedgerPayment(BoundPayment(ledger, invoice.RequestKey)), cancellationToken);
         return new("YAWN", tools.Trace, planning.Expansions);
+    }
+
+    internal static async Task<ComparisonRun> RunWorkflowAsync(InvoiceToolSession tools, CancellationToken cancellationToken)
+    {
+        var invoice = await InspectAmountAsync(tools, cancellationToken);
+        if (invoice.Cents is not null)
+        {
+            var command = invoice.PaymentCommand();
+            if (invoice.Facts.ReceiptAvailable)
+            {
+                var attempt = (await tools.CallAsync(new InvoiceToolCall.SubmitReceiptPayment(command), cancellationToken)).Payment!;
+                if (PaymentFixture.CanUseLedgerFallback(attempt))
+                    await tools.CallAsync(new InvoiceToolCall.SubmitLedgerPayment(command), cancellationToken);
+            }
+            else if (invoice.LedgerMatch is { Value: Truth.Satisfied } ledger &&
+                ledger.ObservedAt <= invoice.AsOf && ledger.ExpiresAt > invoice.AsOf)
+                await tools.CallAsync(new InvoiceToolCall.SubmitLedgerPayment(command), cancellationToken);
+        }
+        return new("Hand-coded workflow", tools.Trace);
+    }
+
+    private static async Task<InvoiceSnapshot> InspectAmountAsync(InvoiceToolSession tools, CancellationToken cancellationToken)
+    {
+        var invoice = (await tools.CallAsync(new InvoiceToolCall.InspectInvoice(), cancellationToken)).Invoice!;
+        return invoice.Cents is not null ? invoice :
+            (await tools.CallAsync(new InvoiceToolCall.InterpretInvoiceAmount(), cancellationToken)).Invoice!;
+    }
+
+    private static InvoicePaymentCommand BoundPayment(PlanCandidate candidate, string requestKey)
+    {
+        var bindings = candidate.Nodes.Single(node => node.Id == candidate.RootId).Bindings;
+        return new(bindings["invoice"], bindings["vendor"],
+            long.Parse(bindings["amount"].Value, CultureInfo.InvariantCulture), requestKey);
     }
 }

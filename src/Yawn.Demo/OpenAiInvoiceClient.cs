@@ -7,6 +7,9 @@ internal sealed class OpenAiInvoiceClient(OpenAiResponseSession session) : IMode
         Work only on the synthetic YAWN invoice. Use the inspection and payment tools to pursue Paid(INV-1042).
         Base tool arguments on the evidence returned by tools. The payment tool enforces receipt review, current
         authorization, approval for the vendor and amount, an established amount, and a known unpaid status.
+        Prefer receipt review where a receipt is available. If the receipt tool permits ledger fallback after the receipt
+        becomes unavailable, try ledger submission once for the same amount. Use the ledger route if inspection shows an
+        unavailable receipt and current matching ledger evidence. Stop on explicit denial or a failed ledger check.
         If inspection has no verified amount, use the amount interpretation tool. Stop if clarification does not
         establish the balance. After a terminal payment decision, stop. Report the evidence-based outcome.
         """;
@@ -69,6 +72,8 @@ internal sealed class OpenAiInvoiceClient(OpenAiResponseSession session) : IMode
         };
         var purpose = trace.LastOrDefault() switch
         {
+            { Call: InvoiceToolCall.SubmitReceiptPayment, Payment: { } payment } when PaymentFixture.CanUseLedgerFallback(payment)
+                => ModelPurpose.ToolSelection,
             { Payment.Outcome: not PaymentOutcome.AwaitingApproval } => ModelPurpose.FinalReport,
             { Interpretation.Status: AmountInterpretationStatus.NeedsClarification or AmountInterpretationStatus.Rejected }
                 => ModelPurpose.FinalReport,

@@ -4,7 +4,8 @@ using Yawn.Demo;
 var tracePath = args is ["compare", .., "--trace", var traceFile] ? traceFile : null;
 if (tracePath is not null)
     args = args[..^2];
-if (args is ["compare", "--live", ..] or ["compare", "--offline"] or ["compare", "--offline", "--held-out"])
+if (args is ["compare", "--live", ..] or ["compare", "--offline"] or ["compare", "--offline", "--held-out"]
+    or ["compare", "--offline", "--route-change"])
 {
     try
     {
@@ -14,19 +15,20 @@ if (args is ["compare", "--live", ..] or ["compare", "--offline"] or ["compare",
         if (args is ["compare", "--live", ..])
             return await RunLiveAsync(args, trace);
 
-        var heldOut = args is ["compare", "--offline", "--held-out"] ? HeldOutFixtures.Load() : null;
+        var routeChange = args is ["compare", "--offline", "--route-change"];
+        var heldOut = args.Length == 3 ? HeldOutFixtures.Load(routeChange) : null;
         var cases = heldOut?.Cases ?? Enum.GetValues<ComparisonScenario>().Select(InvoiceComparisonCase.BuiltIn).ToArray();
-        trace?.Start("offline", heldOut?.Version ?? "development-v1");
+        trace?.Start("offline", heldOut?.Version ?? "development-v1", strategiesPerCase: routeChange ? 3 : 2);
         Console.WriteLine("Offline comparison with scripted tool choices.");
         var passed = true;
         foreach (var testCase in cases)
         {
             trace?.WriteCase(testCase);
-            var pair = await OfflineComparison.RunAsync(testCase);
+            var trial = await OfflineComparison.RunAsync(testCase, includeWorkflow: routeChange);
             var expected = heldOut?.Expectations[testCase.Id];
             Console.WriteLine();
             Console.WriteLine(testCase.Title);
-            foreach (var strategy in new[] { pair.Baseline, pair.Yawn })
+            foreach (var strategy in trial.Strategies)
             {
                 PrintComparisonRun(strategy);
                 trace?.WriteRun(testCase.Id, strategy, expected);
@@ -199,6 +201,7 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --suspend-before-payment
           dotnet run --project src/Yawn.Demo -- compare --offline
           dotnet run --project src/Yawn.Demo -- compare --offline --held-out --trace held-out.jsonl
+          dotnet run --project src/Yawn.Demo -- compare --offline --route-change --trace route-change.jsonl
           dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 512
           dotnet run --project src/Yawn.Demo -- compare --live --model $env:YAWN_LIVE_MODEL --max-model-calls 5 --max-total-tokens 12000 --max-output-tokens 1024 --held-out --repeats 3 --max-batch-model-calls 90 --max-batch-total-tokens 90000 --trace live-held-out.jsonl
         """);
@@ -292,7 +295,8 @@ static void PrintComparisonRun(ComparisonRun run)
         }
         if (entry.Payment is { } attempt)
         {
-            Console.WriteLine($"    submit-receipt-payment: {attempt.Outcome} at {attempt.CheckedAt:O}");
+            var tool = entry.Call is InvoiceToolCall.SubmitLedgerPayment ? "submit-ledger-payment" : "submit-receipt-payment";
+            Console.WriteLine($"    {tool}: {attempt.Outcome} at {attempt.CheckedAt:O}");
             if (attempt.Checks.FirstOrDefault(check => check.Condition.Predicate == "Authorized") is { } authorization)
                 Console.WriteLine($"      Authorization {authorization.Value}, evidence: {string.Join(", ", authorization.EvidenceIds)}");
         }

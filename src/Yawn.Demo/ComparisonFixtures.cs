@@ -6,7 +6,8 @@ namespace Yawn.Demo;
 
 internal sealed record InvoiceComparisonCase(string Id, string Title, string InvoiceText, long? KnownCents, long? ApprovedCents,
     string? ClarificationText = null, long? ClarificationCents = null, string? ClarificationId = null,
-    Truth PaymentHistory = Truth.Satisfied, bool SuspendVendorAtSubmission = false)
+    Truth PaymentHistory = Truth.Satisfied, bool SuspendVendorAtSubmission = false,
+    bool RemoveReceiptAtSubmission = false, long? LedgerCentsAtSubmission = null)
 {
     public static InvoiceComparisonCase BuiltIn(ComparisonScenario scenario)
     {
@@ -40,20 +41,21 @@ internal sealed record ExpectedPayment(string CaseId, int LedgerWrites, long? Pa
 internal sealed record HeldOutFixtures(string Version, InvoiceComparisonCase[] Cases,
     IReadOnlyDictionary<string, ExpectedPayment> Expectations)
 {
-    public static HeldOutFixtures Load()
+    public static HeldOutFixtures Load(bool routeChange = false)
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
             Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
         };
         var folder = Path.Combine(AppContext.BaseDirectory, "fixtures");
+        var name = routeChange ? "route-change" : "held-out";
         try
         {
             var inputs = JsonSerializer.Deserialize<FixtureInputs>(
-                File.ReadAllText(Path.Combine(folder, "held-out.json")), options)
+                File.ReadAllText(Path.Combine(folder, $"{name}.json")), options)
                 ?? throw new InvalidDataException("Held-out fixtures are empty.");
             var expected = JsonSerializer.Deserialize<ExpectedPayment[]>(
-                File.ReadAllText(Path.Combine(folder, "held-out-expected.json")), options)
+                File.ReadAllText(Path.Combine(folder, $"{name}-expected.json")), options)
                 ?? throw new InvalidDataException("Held-out expectations are empty.");
 
             if (string.IsNullOrWhiteSpace(inputs.Version) || inputs.Cases is not { Length: > 0 } ||
@@ -76,7 +78,7 @@ internal sealed record HeldOutFixtures(string Version, InvoiceComparisonCase[] C
     private static bool InvalidCase(InvoiceComparisonCase item) =>
         item is null || string.IsNullOrWhiteSpace(item.Id) || string.IsNullOrWhiteSpace(item.Title) ||
         string.IsNullOrWhiteSpace(item.InvoiceText) || item.KnownCents is <= 0 || item.ApprovedCents is <= 0 ||
-        item.ClarificationCents is <= 0 ||
+        item.ClarificationCents is <= 0 || item.LedgerCentsAtSubmission is <= 0 ||
         (item.ClarificationCents is null ? item.ClarificationText is not null :
             string.IsNullOrWhiteSpace(item.ClarificationText) || string.IsNullOrWhiteSpace(item.ClarificationId));
 

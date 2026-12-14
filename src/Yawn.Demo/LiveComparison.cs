@@ -9,6 +9,7 @@ internal sealed record LiveBatchBudget(int Repeats, int MaxModelCalls, int MaxTo
 internal static class LiveComparison
 {
     private static readonly TimeSpan RunTimeBudget = TimeSpan.FromMinutes(2);
+    private enum Strategy { ToolCalling, Yawn, HandCoded }
 
     public static async Task<int> RunCommandAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken, HttpClient? http = null, string? apiKey = null, ComparisonTraceWriter? trace = null)
@@ -23,17 +24,20 @@ internal static class LiveComparison
             return 2;
         }
         LiveBatchBudget? batch = null;
+        var routeChange = false;
         if (options.Length != 0)
         {
-            if (options is not ["--held-out", "--repeats", var repeatsText, "--max-batch-model-calls", var batchCallsText,
+            if (options is not [var suiteOption, "--repeats", var repeatsText, "--max-batch-model-calls", var batchCallsText,
                 "--max-batch-total-tokens", var batchTokensText] || !PositiveInt(repeatsText, out var repeats) ||
-                !PositiveInt(batchCallsText, out var batchCalls) || !PositiveInt(batchTokensText, out var batchTokens))
+                !PositiveInt(batchCallsText, out var batchCalls) || !PositiveInt(batchTokensText, out var batchTokens) ||
+                suiteOption is not ("--held-out" or "--route-change"))
             {
-                await error.WriteLineAsync("Live held-out comparison requires --held-out, --repeats, " +
+                await error.WriteLineAsync("Live fixture comparison requires --held-out or --route-change, then --repeats, " +
                     "--max-batch-model-calls, and --max-batch-total-tokens in that order with positive integer limits.");
                 return 2;
             }
             batch = new(repeats, batchCalls, batchTokens);
+            routeChange = suiteOption == "--route-change";
         }
 
         apiKey ??= Environment.GetEnvironmentVariable("OPENAI_API_KEY");
@@ -46,18 +50,23 @@ internal static class LiveComparison
         using var ownedClient = http is null ? new HttpClient() : null;
         var client = http ?? ownedClient!;
         var budget = new OpenAiBudget(calls, total, outputCap);
-        var heldOut = batch is null ? null : HeldOutFixtures.Load();
+        var heldOut = batch is null ? null : HeldOutFixtures.Load(routeChange);
+        Strategy[] strategies = routeChange ? [Strategy.ToolCalling, Strategy.Yawn, Strategy.HandCoded] :
+            [Strategy.ToolCalling, Strategy.Yawn];
+        var groupLabel = routeChange ? "three-strategy groups" : "pairs";
+        var groupName = routeChange ? "group" : "pair";
         var cases = heldOut?.Cases ??
         [
             InvoiceComparisonCase.BuiltIn(ComparisonScenario.AmbiguousAmountClarified),
             InvoiceComparisonCase.BuiltIn(ComparisonScenario.AmbiguousAmountUnresolved)
         ];
         var repetitions = batch?.Repeats ?? 1;
-        var plannedPairs = (long)cases.Length * repetitions;
-        trace?.Start("live", heldOut?.Version ?? "development-ambiguity-v1", model, budget, (int)RunTimeBudget.TotalSeconds, batch);
+        var plannedGroups = (long)cases.Length * repetitions;
+        trace?.Start("live", heldOut?.Version ?? "development-ambiguity-v1", model, budget, (int)RunTimeBudget.TotalSeconds,
+            batch, strategies.Length);
         await output.WriteLineAsync(batch is null
             ? $"Live pilot with synthetic data. Requested model: {model}."
-            : $"Live held-out comparison of {plannedPairs} pairs. Requested model: {model}.");
+            : $"Live fixture comparison of {plannedGroups} {groupLabel}. Requested model: {model}.");
         await output.WriteLineAsync($"Per strategy and case: {calls} generations, {calls} input counts, " +
             $"{total} total tokens, {outputCap} output tokens per generation, {RunTimeBudget.TotalSeconds:0}s.");
         if (batch is not null)
@@ -66,7 +75,7 @@ internal static class LiveComparison
 
         var succeeded = true;
         var budgetStopped = false;
-        long attemptedPairs = 0;
+        long attemptedGroups = 0;
         long generationCalls = 0;
         long inputCounts = 0;
         long budgetTokens = 0;
@@ -77,22 +86,24 @@ internal static class LiveComparison
                 cases.Select(fixture => (fixture, number))))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                // Reserve both runs' full limits before starting a pair. Unused budget remains available.
-                if (batch is not null && (generationCalls + 2L * calls > batch.MaxModelCalls ||
-                    inputCounts + 2L * calls > batch.MaxModelCalls || budgetTokens + 2L * total > batch.MaxTotalTokens))
+                // Reserve the full limits of every strategy before starting the case.
+                var groupCalls = (long)strategies.Length * calls;
+                var groupTokens = (long)strategies.Length * total;
+                if (batch is not null && (generationCalls + groupCalls > batch.MaxModelCalls ||
+                    inputCounts + groupCalls > batch.MaxModelCalls || budgetTokens + groupTokens > batch.MaxTotalTokens))
                 {
                     budgetStopped = true;
-                    await error.WriteLineAsync("The remaining batch budget cannot cover another complete pair.");
+                    await error.WriteLineAsync($"The remaining batch budget cannot cover another complete {groupName}.");
                     break;
                 }
 
-                var baselineFirst = attemptedPairs % 2 == 0;
                 await output.WriteLineAsync(batch is null ? fixture.Title : $"{fixture.Title} (repeat {repetition})");
                 trace?.WriteCase(fixture, repetition);
                 var expected = heldOut?.Expectations[fixture.Id];
-                foreach (var baseline in new[] { baselineFirst, !baselineFirst })
+                for (var offset = 0; offset < strategies.Length; offset++)
                 {
-                    var run = await RunStrategyAsync(client, apiKey, model, budget, fixture, baseline, cancellationToken);
+                    var strategy = strategies[(int)((attemptedGroups + offset) % strategies.Length)];
+                    var run = await RunStrategyAsync(client, apiKey, model, budget, fixture, strategy, cancellationToken);
                     generationCalls += run.Generations.Length;
                     inputCounts += run.TokenCountRequests;
                     budgetTokens += run.BudgetTokens;
@@ -105,7 +116,7 @@ internal static class LiveComparison
                         run.TokenCountRequests, run.Usage, run.Error, repetition, run.BudgetTokens);
                     succeeded &= run.Error is null && matched != false;
                 }
-                attemptedPairs++;
+                attemptedGroups++;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -116,27 +127,38 @@ internal static class LiveComparison
         finally
         {
             if (batch is not null)
-                trace?.WriteBatch(plannedPairs, attemptedPairs, budgetStopped, generationCalls, inputCounts, budgetTokens);
+                trace?.WriteBatch(plannedGroups, attemptedGroups, strategies.Length, budgetStopped,
+                    generationCalls, inputCounts, budgetTokens);
         }
         if (batch is not null)
-            await WriteBatchAsync(output, plannedPairs, attemptedPairs, runs);
+            await WriteBatchAsync(output, plannedGroups, attemptedGroups, groupLabel, runs);
         return succeeded && !budgetStopped ? 0 : 1;
     }
 
     private static async Task<LiveRun> RunStrategyAsync(HttpClient http, string apiKey, string model, OpenAiBudget budget,
-        InvoiceComparisonCase scenario, bool baseline, CancellationToken cancellationToken)
+        InvoiceComparisonCase scenario, Strategy strategy, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(RunTimeBudget);
         var session = new OpenAiResponseSession(http, model, budget, apiKey);
         var tools = new InvoiceToolSession(scenario, new OpenAiAmountInterpreter(session).InterpretAsync);
-        var label = baseline ? "Tool-calling baseline" : "YAWN";
+        var label = strategy switch
+        {
+            Strategy.ToolCalling => "Tool-calling baseline",
+            Strategy.Yawn => "YAWN",
+            Strategy.HandCoded => "Hand-coded workflow",
+            _ => throw new ArgumentOutOfRangeException(nameof(strategy))
+        };
         try
         {
-            var run = baseline
-                ? new ComparisonRun(label, await OfflineComparison.RunToolLoopAsync(tools, new OpenAiInvoiceClient(session),
-                    deadline.Token))
-                : await OfflineComparison.RunYawnAsync(tools, deadline.Token);
+            var run = strategy switch
+            {
+                Strategy.ToolCalling => new ComparisonRun(label, await OfflineComparison.RunToolLoopAsync(tools,
+                    new OpenAiInvoiceClient(session), deadline.Token)),
+                Strategy.Yawn => await OfflineComparison.RunYawnAsync(tools, deadline.Token),
+                Strategy.HandCoded => await OfflineComparison.RunWorkflowAsync(tools, deadline.Token),
+                _ => throw new ArgumentOutOfRangeException(nameof(strategy))
+            };
             return new(run, session.Generations, session.TokenCountRequests, session.Usage, session.BudgetTokens, null);
         }
         catch (Exception failure) when (!cancellationToken.IsCancellationRequested &&
@@ -172,10 +194,10 @@ internal static class LiveComparison
             await output.WriteLineAsync($"    Run error: {run.Error}");
     }
 
-    private static async Task WriteBatchAsync(TextWriter output, long plannedPairs, long attemptedPairs,
-        List<(LiveRun Run, bool? Matches)> runs)
+    private static async Task WriteBatchAsync(TextWriter output, long plannedGroups, long attemptedGroups,
+        string groupLabel, List<(LiveRun Run, bool? Matches)> runs)
     {
-        await output.WriteLineAsync($"Batch summary: {attemptedPairs}/{plannedPairs} pairs attempted.");
+        await output.WriteLineAsync($"Batch summary: {attemptedGroups}/{plannedGroups} {groupLabel} attempted.");
         foreach (var strategy in runs.GroupBy(item => item.Run.Comparison.Strategy))
         {
             await output.WriteLineAsync($"  {strategy.Key}: {strategy.Count(item => item.Matches == true)}/{strategy.Count()} " +

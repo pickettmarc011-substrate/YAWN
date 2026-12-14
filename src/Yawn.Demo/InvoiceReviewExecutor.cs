@@ -67,18 +67,37 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
             with { Expansion = expansion };
     }
 
-    // Direct tool invocation binds the active receipt rule without discovering a plan.
-    public ReviewResult VerifyReceipt(ImmutableSortedDictionary<string, Term> inputs)
+    // A direct tool invocation binds an authorized review producer without discovering a plan.
+    public ReviewResult VerifyDirect(ImmutableSortedDictionary<string, Term> inputs, ReviewRoute route)
     {
-        var rule = registry.Rules.Single(item => item.Id == InvoiceFixture.ReceiptRuleId);
-        var bindings = rule.Parameters.ToImmutableSortedDictionary(parameter => parameter.Name,
+        if (route == ReviewRoute.Receipt)
+        {
+            var rule = registry.Rules.Single(item => item.Id == InvoiceFixture.ReceiptRuleId);
+            var bindings = BindInputs(rule.Parameters);
+            return VerifyBound(rule.Id, rule.Version, null, rule.Conclusion.Bind(bindings), Bind(rule.Premise, bindings), bindings);
+        }
+        if (route == ReviewRoute.Ledger)
+        {
+            var contract = registry.Capabilities.Single(item => item.Id == InvoiceFixture.LedgerId);
+            var bindings = BindInputs(contract.Parameters);
+            return VerifyBound(contract.Id, contract.Version, contract.Kind, contract.PossibleEffects.Single().Bind(bindings),
+                BindRequirements(contract, bindings), bindings);
+        }
+        throw new ArgumentOutOfRangeException(nameof(route));
+
+        ImmutableSortedDictionary<string, Term> BindInputs(ImmutableArray<Parameter> parameters) =>
+            parameters.ToImmutableSortedDictionary(parameter => parameter.Name,
             parameter => inputs[parameter.Name], StringComparer.Ordinal);
-        var requirements = Bind(rule.Premise, bindings);
+    }
+
+    private ReviewResult VerifyBound(string id, int version, CapabilityKind? capabilityKind, Condition conclusion,
+        Expression requirements, ImmutableSortedDictionary<string, Term> bindings)
+    {
         var checks = Conjuncts(requirements).Select((condition, index) => (Id: index + 1, Condition: condition)).ToArray();
-        var conclusion = rule.Conclusion.Bind(bindings);
-        var root = new PlanNode(checks.Length + 1, conclusion, PlanNodeKind.Rule, evaluator.Evaluate(conclusion),
-            "Verify the receipt rule at the payment boundary.", [.. checks.Select(check => check.Id)],
-            0, rule.Id, rule.Version, null, bindings);
+        var kind = capabilityKind is null ? PlanNodeKind.Rule : PlanNodeKind.Capability;
+        var root = new PlanNode(checks.Length + 1, conclusion, kind, evaluator.Evaluate(conclusion),
+            "Verify the chosen review route at the payment boundary.", [.. checks.Select(check => check.Id)],
+            0, id, version, capabilityKind, bindings);
         return Verify(root, requirements, checks, null);
     }
 
@@ -119,15 +138,14 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
             if (root.Kind == PlanNodeKind.Capability && root.CapabilityKind == CapabilityKind.Compute &&
                 root.ProducerVersion == contract.Version &&
                 contract.PossibleEffects.Any(effect => effect.Bind(root.Bindings).Equals(root.Condition)))
-            {
-                var requirements = contract.Requires.Select(condition =>
-                    (Expression)new Expression.Atom(condition.Bind(root.Bindings)))
-                    .Aggregate((left, right) => new Expression.And(left, right));
-                return (root, requirements, dependencies);
-            }
+                return (root, BindRequirements(contract, root.Bindings), dependencies);
         }
         throw new ArgumentException("Expected a candidate for an active invoice-review producer.", nameof(candidate));
     }
+
+    private static Expression BindRequirements(CapabilityContract contract, ImmutableSortedDictionary<string, Term> bindings) =>
+        contract.Requires.Select(condition => (Expression)new Expression.Atom(condition.Bind(bindings)))
+            .Aggregate((left, right) => new Expression.And(left, right));
 
     private static Expression Bind(Expression expression, ImmutableSortedDictionary<string, Term> bindings) =>
         expression switch

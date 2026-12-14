@@ -11,6 +11,77 @@ public sealed class OpenAiInvoiceClientTests
     private const string Model = "mock-model";
 
     [Fact]
+    public async Task MockedLiveRouteComparisonUsesAllThreeStrategiesAndTheSameLedgerTool()
+    {
+        const string valid = """{"invoice":"INV-1042","vendor":"V-7","cents":11625}""";
+        const string suspended = """{"invoice":"INV-1042","vendor":"V-7","cents":7890}""";
+        const string mismatch = """{"invoice":"INV-1042","vendor":"V-7","cents":22350}""";
+        var handler = new MockResponses(
+            Count(100), Turn(100, 20, 0, Call("r1_read", "inspect-invoice", "{}")),
+            Count(100), Turn(100, 20, 0, Call("r1_receipt", "submit-receipt-payment", valid)),
+            Count(100), Turn(100, 20, 0, Call("r1_ledger", "submit-ledger-payment", valid)),
+            Count(100), Turn(100, 20, 0, new { type = "message" }),
+            Count(100), Turn(100, 20, 0, Call("r2_read", "inspect-invoice", "{}")),
+            Count(100), Turn(100, 20, 0, Call("r2_receipt", "submit-receipt-payment", suspended)),
+            Count(100), Turn(100, 20, 0, new { type = "message" }),
+            Count(100), Turn(100, 20, 0, Call("r3_read", "inspect-invoice", "{}")),
+            Count(100), Turn(100, 20, 0, Call("r3_receipt", "submit-receipt-payment", mismatch)),
+            Count(100), Turn(100, 20, 0, Call("r3_ledger", "submit-ledger-payment", mismatch)),
+            Count(100), Turn(100, 20, 0, new { type = "message" }));
+        using var http = new HttpClient(handler);
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+        using var records = new StringWriter();
+        string[] args = [.. LiveArguments(), "--route-change", "--repeats", "1",
+            "--max-batch-model-calls", "40", "--max-batch-total-tokens", "10000"];
+
+        var status = await LiveComparison.RunCommandAsync(args, output, errors,
+            CancellationToken.None, http, MockKey, new ComparisonTraceWriter(records));
+
+        Assert.Equal(0, status);
+        Assert.Empty(errors.ToString());
+        Assert.Equal(22, handler.Requests.Count);
+        var rows = HeldOutComparisonTests.ReadRows(records.ToString());
+        var results = rows.Where(row => row.GetProperty("kind").GetString() == "result").ToArray();
+        Assert.Equal(9, results.Length);
+        Assert.All(results, row => Assert.True(row.GetProperty("matchesExpected").GetBoolean()));
+        Assert.Equal(3, rows[^1].GetProperty("strategiesPerCase").GetInt32());
+        Assert.Equal(3, rows[^1].GetProperty("attemptedGroups").GetInt64());
+        Assert.Contains("3/3 three-strategy groups attempted", output.ToString());
+        var receiptReply = handler.Requests[5].Body.GetProperty("input").EnumerateArray().Last();
+        using var receipt = JsonDocument.Parse(receiptReply.GetProperty("output").GetString()!);
+        Assert.True(receipt.RootElement.GetProperty("ledger_fallback_permitted").GetBoolean());
+        var routes = rows.Where(row => row.GetProperty("kind").GetString() == "tool" &&
+            row.GetProperty("tool").GetString() == "submit-ledger-payment").ToArray();
+        Assert.Equal(6, routes.Length);
+        Assert.DoesNotContain(routes, row => row.GetProperty("caseId").GetString() == "route-vendor-suspended");
+    }
+
+    [Fact]
+    public async Task HandCodedWorkflowCanUseTheSameModelBackedInterpreter()
+    {
+        var handler = new MockResponses(Count(100), AmountTurn("""{"cents":10000}"""),
+            Count(100), AmountTurn("""{"cents":10000}"""));
+        using var http = new HttpClient(handler);
+        var budget = new OpenAiBudget(1, 500, 64);
+        var first = new OpenAiResponseSession(http, Model, budget, MockKey);
+        var second = new OpenAiResponseSession(http, Model, budget, MockKey);
+        var scenario = ComparisonScenario.AmbiguousAmountClarified;
+        var workflow = await OfflineComparison.RunWorkflowAsync(new InvoiceToolSession(scenario,
+            new OpenAiAmountInterpreter(first).InterpretAsync), CancellationToken.None);
+        var yawn = await OfflineComparison.RunYawnAsync(new InvoiceToolSession(scenario,
+            new OpenAiAmountInterpreter(second).InterpretAsync), CancellationToken.None);
+
+        Assert.Equal(workflow.Trace.Select(item => item.Call), yawn.Trace.Select(item => item.Call));
+        Assert.Equal(1, workflow.LedgerWrites);
+        Assert.Equal(1, yawn.LedgerWrites);
+        Assert.Null(workflow.PlannerExpansions);
+        Assert.True(yawn.PlannerExpansions > 0);
+        Assert.Equal(ModelPurpose.Interpretation, Assert.Single(first.Generations).Purpose);
+        Assert.Equal(handler.Requests[1].Body.GetRawText(), handler.Requests[3].Body.GetRawText());
+    }
+
+    [Fact]
     public async Task LiveHeldOutBatchRepeatsIsolatedPairsAndAlternatesStrategyOrder()
     {
         var fixtures = HeldOutFixtures.Load();
