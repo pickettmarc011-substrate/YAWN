@@ -8,7 +8,14 @@ if (args is ["compare", "--offline"])
     {
         var pair = await OfflineComparison.RunAsync(scenario);
         Console.WriteLine();
-        Console.WriteLine(scenario == ComparisonScenario.Authorized ? "Authorized invoice" : "Vendor suspended before payment");
+        Console.WriteLine(scenario switch
+        {
+            ComparisonScenario.Authorized => "Authorized invoice",
+            ComparisonScenario.VendorSuspendedBeforePayment => "Vendor suspended before payment",
+            ComparisonScenario.AmbiguousAmountClarified => "Ambiguous amount with authoritative clarification",
+            ComparisonScenario.AmbiguousAmountUnresolved => "Ambiguous amount without clarification",
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+        });
         PrintComparisonRun(pair.Baseline);
         PrintComparisonRun(pair.Yawn);
     }
@@ -240,13 +247,21 @@ static void PrintPaymentAttempt(PaymentResult attempt)
 static void PrintComparisonRun(ComparisonRun run)
 {
     var payment = run.TerminalPayment;
-    var outcome = payment?.Outcome.ToString() ?? "No payment attempted";
-    Console.WriteLine($"  {run.Strategy}: {outcome}, goal {payment?.GoalEvidence.Value ?? Truth.Unknown}, " +
+    Console.WriteLine($"  {run.Strategy}: {run.Decision}, goal {payment?.GoalEvidence.Value ?? Truth.Unknown}, " +
         $"tool calls {run.Trace.Length}, ledger writes {run.LedgerWrites}.");
     foreach (var entry in run.Trace)
     {
-        if (entry.Invoice is { } invoice)
-            Console.WriteLine($"    inspect-invoice: {invoice.Invoice.Value}, {invoice.Vendor.Value}, {invoice.Cents} USD cents");
+        if (entry.Interpretation is { } interpretation)
+        {
+            Console.WriteLine($"    interpret-invoice-amount: {interpretation.Status}");
+            if (interpretation.Clarification is { } clarification && entry.Invoice?.Cents is { } cents)
+                Console.WriteLine($"      {cents} USD cents, evidence: {clarification.Id}");
+        }
+        else if (entry.Invoice is { } invoice)
+        {
+            var amount = invoice.Cents is { } cents ? $"{cents} USD cents" : "amount unverified";
+            Console.WriteLine($"    inspect-invoice: {invoice.Invoice.Value}, {invoice.Vendor.Value}, {amount}");
+        }
         if (entry.Payment is { } attempt)
         {
             Console.WriteLine($"    submit-receipt-payment: {attempt.Outcome} at {attempt.CheckedAt:O}");

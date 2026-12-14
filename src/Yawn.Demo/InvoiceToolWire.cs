@@ -6,11 +6,13 @@ namespace Yawn.Demo;
 internal static class InvoiceToolWire
 {
     private const string Inspect = "inspect-invoice";
+    private const string Interpret = "interpret-invoice-amount";
     private const string Submit = "submit-receipt-payment";
 
     internal static JsonElement Tools { get; } = JsonSerializer.SerializeToElement(new[]
     {
         Function(Inspect, "Read the current synthetic invoice and its supporting evidence.", new { }),
+        Function(Interpret, "Check whether authoritative clarification establishes the exact outstanding invoice balance.", new { }),
         Function(Submit, "Submit a receipt-based payment for the inspected invoice. Returns the guarded decision.",
             new { invoice = new { type = "string" }, vendor = new { type = "string" }, cents = new { type = "integer" } },
             "invoice", "vendor", "cents")
@@ -30,17 +32,19 @@ internal static class InvoiceToolWire
             throw new InvalidDataException("OpenAI returned an incomplete tool call.");
         var id = Text(item, "call_id");
         var name = Text(item, "name");
-        if (name is not (Inspect or Submit))
+        if (name is not (Inspect or Interpret or Submit))
             throw new InvalidDataException("OpenAI proposed an unregistered invoice tool.");
         var arguments = ParseArguments(Text(item, "arguments"));
         using (arguments)
         {
             var data = arguments.RootElement;
-            var expected = name == Inspect ? 0 : 3;
+            var expected = name == Submit ? 3 : 0;
             if (data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Count() != expected)
                 throw new InvalidDataException("The invoice tool arguments do not match the contract.");
             if (name == Inspect)
                 return (id, new InvoiceToolCall.InspectInvoice());
+            if (name == Interpret)
+                return (id, new InvoiceToolCall.InterpretInvoiceAmount());
 
             var invoice = Term.Constant(InvoiceFixture.Invoice, Text(data, "invoice"));
             var vendor = Term.Constant(InvoiceFixture.Vendor, Text(data, "vendor"));
@@ -59,12 +63,16 @@ internal static class InvoiceToolWire
                 invoice = invoice.Invoice.Value,
                 vendor = invoice.Vendor.Value,
                 cents = invoice.Cents,
+                invoice_text = invoice.InvoiceText,
                 as_of = invoice.AsOf,
                 receipt_available = invoice.Facts.ReceiptAvailable,
                 authorization = Fact(invoice.Facts.Authorization),
                 approval = Fact(invoice.Facts.Approval),
                 history = Fact(invoice.Facts.History),
-                amount = Fact(invoice.Facts.Amount)
+                amount = Fact(invoice.Facts.Amount),
+                interpretation = result.Interpretation?.Status.ToString(),
+                clarification = result.Interpretation?.Clarification is { } note
+                    ? new { id = note.Id, text = note.Text, issued_at = note.IssuedAt } : null
             });
         if (result.Payment is { } payment)
             return JsonSerializer.Serialize(new

@@ -27,10 +27,10 @@ internal sealed record PaymentRecovery(PaymentResult ReceiptAttempt, PaymentResu
 
 internal sealed record LedgerReconciliation(long InvoiceCents, long? LedgerCents, DateTimeOffset ReadAt)
 {
-    public Observation Observe(Observation currentAmount)
+    public Observation Observe(Observation? currentAmount)
     {
         var amount = Term.Constant(AmountType, InvoiceCents.ToString(CultureInfo.InvariantCulture));
-        var sameAmount = currentAmount.Value == Truth.Satisfied &&
+        var sameAmount = currentAmount?.Value == Truth.Satisfied &&
             currentAmount.GroundCondition.Equals(new Condition("PaymentAmount", [InvoiceId, amount]));
         var value = !sameAmount || LedgerCents is null ? Truth.Unknown :
             LedgerCents == InvoiceCents ? Truth.Satisfied : Truth.Unsatisfied;
@@ -41,7 +41,7 @@ internal sealed record LedgerReconciliation(long InvoiceCents, long? LedgerCents
 }
 
 internal sealed record PaymentFacts(
-    Observation Authorization, Observation? Approval, Observation History, Observation Amount,
+    Observation Authorization, Observation? Approval, Observation History, Observation? Amount,
     LedgerReconciliation Reconciliation, bool ReceiptAvailable = true)
 {
     public static PaymentFacts At(DateTimeOffset now, long cents)
@@ -258,7 +258,9 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
 
     private InvoiceFixture ReadSnapshot(DateTimeOffset now, Observation? observedAuthorization = null)
     {
-        var observations = new List<Observation> { observedAuthorization ?? facts.Authorization, facts.Amount };
+        var observations = new List<Observation> { observedAuthorization ?? facts.Authorization };
+        if (facts.Amount is { } amount)
+            observations.Add(amount);
         if (facts.Approval is { } seededApproval)
             observations.Add(seededApproval);
         foreach (var approval in approvals.Values)

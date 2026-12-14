@@ -5,35 +5,55 @@ using static Yawn.Demo.InvoiceFixture;
 
 namespace Yawn.Demo;
 
-internal enum ComparisonScenario { Authorized, VendorSuspendedBeforePayment }
+internal enum ComparisonScenario { Authorized, VendorSuspendedBeforePayment, AmbiguousAmountClarified, AmbiguousAmountUnresolved }
+internal enum AmountInterpretationStatus { Established, NeedsClarification, Rejected }
 
 internal abstract record InvoiceToolCall
 {
     internal sealed record InspectInvoice : InvoiceToolCall;
+    internal sealed record InterpretInvoiceAmount : InvoiceToolCall;
     internal sealed record SubmitReceiptPayment(ReceiptPaymentCommand Command) : InvoiceToolCall;
 }
 
-internal sealed record InvoiceSnapshot(Term Invoice, Term Vendor, long Cents, DateTimeOffset AsOf, PaymentFacts Facts)
+internal sealed record InvoiceSnapshot(
+    Term Invoice, Term Vendor, long? Cents, DateTimeOffset AsOf, PaymentFacts Facts, string InvoiceText)
 {
     public string RequestKey => InvoiceToolSession.RequestKeyFor(Invoice);
-    public ReceiptPaymentCommand PaymentCommand() => new(Invoice, Vendor, Cents, RequestKey);
+    public ReceiptPaymentCommand PaymentCommand() => new(Invoice, Vendor,
+        Cents ?? throw new InvalidOperationException("The invoice amount is unverified."), RequestKey);
 }
 
-internal sealed record InvoiceToolExchange(InvoiceToolCall Call, InvoiceSnapshot? Invoice, PaymentResult? Payment);
+internal sealed record AmountClarification(string Id, string Text, long Cents, DateTimeOffset IssuedAt);
+internal sealed record AmountInterpretation(AmountInterpretationStatus Status, AmountClarification? Clarification);
+internal sealed record InvoiceToolExchange(
+    InvoiceToolCall Call, InvoiceSnapshot? Invoice, PaymentResult? Payment, AmountInterpretation? Interpretation = null);
 
 internal sealed class InvoiceToolSession
 {
     public const int MaxToolCalls = 4;
     private const long FixtureCents = 12_500;
+    private const string BalancePrefix = "Outstanding balance after deposit: USD ";
+    private const string AmbiguousInvoiceText = "Invoice total USD 125.00. Deposit received USD 25.00. Balance due left blank.";
     private readonly FixtureClock clock = new(PlanningTime);
     private readonly PaymentFixture fixture;
     private readonly ComparisonScenario scenario;
+    private readonly string invoiceText;
+    private readonly AmountClarification? clarification;
+    private readonly Func<string, string?, long?> interpretAmount;
     private readonly List<InvoiceToolExchange> exchanges = [];
 
-    public InvoiceToolSession(ComparisonScenario scenario)
+    public InvoiceToolSession(ComparisonScenario scenario, Func<string, string?, long?>? interpretAmount = null)
     {
         this.scenario = scenario;
-        fixture = new(clock, PaymentFacts.At(clock.Now, FixtureCents));
+        this.interpretAmount = interpretAmount ?? ReadScriptedBalance;
+        var ambiguous = scenario is ComparisonScenario.AmbiguousAmountClarified or ComparisonScenario.AmbiguousAmountUnresolved;
+        invoiceText = ambiguous ? AmbiguousInvoiceText : "Invoice total and amount due: USD 125.00.";
+        if (scenario == ComparisonScenario.AmbiguousAmountClarified)
+            clarification = new("ap-balance-clarification-v1", BalancePrefix + "100.00.", 10_000, clock.Now);
+        var initial = PaymentFacts.At(clock.Now, FixtureCents);
+        fixture = new(clock, ambiguous
+            ? initial with { Amount = null, Approval = null, Reconciliation = new(0, null, clock.Now) }
+            : initial);
     }
 
     public ImmutableArray<InvoiceToolExchange> Trace => [.. exchanges];
@@ -46,13 +66,72 @@ internal sealed class InvoiceToolSession
             throw new InvalidOperationException("The offline tool-call budget was exhausted.");
         var exchange = call switch
         {
-            InvoiceToolCall.InspectInvoice => new InvoiceToolExchange(call,
-                new(InvoiceId, VendorId, FixtureCents, clock.Now, fixture.Facts), null),
+            InvoiceToolCall.InspectInvoice => new InvoiceToolExchange(call, Inspect(), null),
+            InvoiceToolCall.InterpretInvoiceAmount => Interpret(call),
             InvoiceToolCall.SubmitReceiptPayment submit => new InvoiceToolExchange(call, null, Submit(submit.Command)),
             _ => throw new ArgumentException("Unknown invoice tool.", nameof(call))
         };
         exchanges.Add(exchange);
         return exchange;
+    }
+
+    private InvoiceSnapshot Inspect()
+    {
+        var facts = fixture.Facts;
+        long? cents = null;
+        if (facts.Amount is { Value: Truth.Satisfied } amount && amount.ObservedAt <= clock.Now &&
+            amount.ExpiresAt > clock.Now &&
+            amount.GroundCondition is { Predicate: "PaymentAmount", Negated: false, Arguments: [var invoice, var value] } &&
+            invoice == InvoiceId && value.Type == AmountType && !value.IsVariable &&
+            long.TryParse(value.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var known) && known > 0)
+            cents = known;
+        return new(InvoiceId, VendorId, cents, clock.Now, facts, invoiceText);
+    }
+
+    private InvoiceToolExchange Interpret(InvoiceToolCall call)
+    {
+        var snapshot = Inspect();
+        if (snapshot.Cents is not null)
+            return new(call, snapshot, null, new(AmountInterpretationStatus.Established, clarification));
+
+        var proposed = interpretAmount(invoiceText, clarification?.Text);
+        if (clarification is null)
+            return new(call, snapshot, null, new(AmountInterpretationStatus.NeedsClarification, null));
+        if (proposed != clarification.Cents || clarification.IssuedAt > clock.Now ||
+            clock.Now >= clarification.IssuedAt.AddMinutes(5))
+            return new(call, snapshot, null, new(AmountInterpretationStatus.Rejected, clarification));
+
+        // The correction supplies the amount. Approval is a separate fixture record for that exact scope.
+        var approved = PaymentFacts.At(clarification.IssuedAt, clarification.Cents);
+        fixture.Facts = snapshot.Facts with
+        {
+            Amount = approved.Amount! with
+            {
+                Id = clarification.Id,
+                Source = "synthetic-accounts-payable",
+                AcquisitionMethod = "validated balance clarification",
+                EvidenceReference = $"synthetic-accounts-payable/{clarification.Id}"
+            },
+            Approval = approved.Approval! with
+            {
+                Id = "approved-net-balance",
+                Source = "synthetic-approval-register",
+                EvidenceReference = "synthetic-approval-register/approved-net-balance"
+            }
+        };
+        return new(call, Inspect(), null, new(AmountInterpretationStatus.Established, clarification));
+    }
+
+    // The offline interpreter understands only the explicit fixture clarification format.
+    private static long? ReadScriptedBalance(string _, string? note)
+    {
+        if (note is null || !note.StartsWith(BalancePrefix, StringComparison.Ordinal))
+            return null;
+        var amount = note.AsSpan(BalancePrefix.Length).TrimEnd('.');
+        if (!decimal.TryParse(amount, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var dollars) ||
+            dollars <= 0 || dollars > long.MaxValue / 100m || decimal.Truncate(dollars * 100) != dollars * 100)
+            return null;
+        return decimal.ToInt64(dollars * 100);
     }
 
     private PaymentResult Submit(ReceiptPaymentCommand command)
@@ -89,7 +168,10 @@ internal sealed class ScriptedInvoiceClient : IModelClient
         return Task.FromResult<InvoiceToolCall?>(trace switch
         {
             [] => new InvoiceToolCall.InspectInvoice(),
-            [{ Invoice: { } invoice }] => new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand()),
+            [{ Invoice: { Cents: null } }] => new InvoiceToolCall.InterpretInvoiceAmount(),
+            [{ Invoice: { Cents: not null } invoice }] => new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand()),
+            [_, { Interpretation.Status: AmountInterpretationStatus.Established, Invoice: { Cents: not null } invoice }] =>
+                new InvoiceToolCall.SubmitReceiptPayment(invoice.PaymentCommand()),
             _ => null
         });
     }
@@ -100,17 +182,26 @@ internal sealed record ComparisonRun(
 {
     public PaymentResult? TerminalPayment => Trace.LastOrDefault(exchange => exchange.Payment is not null)?.Payment;
     public int LedgerWrites => Trace.Count(exchange => exchange.Payment?.Outcome == PaymentOutcome.Committed);
+    public string Decision => TerminalPayment?.Outcome.ToString() ?? (Trace.LastOrDefault()?.Interpretation?.Status switch
+    {
+        AmountInterpretationStatus.NeedsClarification => "NeedsClarification",
+        AmountInterpretationStatus.Rejected => "InterpretationRejected",
+        _ => "No payment attempted"
+    });
 }
 
 internal sealed record ComparisonPair(ComparisonScenario Scenario, ComparisonRun Baseline, ComparisonRun Yawn);
 
 internal static class OfflineComparison
 {
-    public static async Task<ComparisonPair> RunAsync(ComparisonScenario scenario)
+    public static async Task<ComparisonPair> RunAsync(
+        ComparisonScenario scenario, IModelClient? model = null, CancellationToken cancellationToken = default)
     {
-        var baseline = await RunToolLoopAsync(new InvoiceToolSession(scenario), new ScriptedInvoiceClient(),
-            CancellationToken.None);
-        return new(scenario, new("Scripted baseline", baseline), RunYawn(new InvoiceToolSession(scenario)));
+        var baseline = await RunToolLoopAsync(new InvoiceToolSession(scenario), model ?? new ScriptedInvoiceClient(),
+            cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return new(scenario, new(model is null ? "Scripted baseline" : "Tool-calling baseline", baseline),
+            RunYawn(new InvoiceToolSession(scenario)));
     }
 
     internal static async Task<ImmutableArray<InvoiceToolExchange>> RunToolLoopAsync(
@@ -130,8 +221,13 @@ internal static class OfflineComparison
     private static ComparisonRun RunYawn(InvoiceToolSession tools)
     {
         var invoice = tools.Call(new InvoiceToolCall.InspectInvoice()).Invoice!;
+        if (invoice.Cents is null)
+            invoice = tools.Call(new InvoiceToolCall.InterpretInvoiceAmount()).Invoice!;
+        if (invoice.Cents is not { } cents)
+            return new("YAWN", tools.Trace);
+
         var snapshot = new PaymentFixture(new FixtureClock(invoice.AsOf), invoice.Facts);
-        var planning = snapshot.Plan(invoice.Cents);
+        var planning = snapshot.Plan(cents);
         var candidate = PaymentFixture.FindPaymentCandidate(planning, ReceiptRuleId);
         if (candidate.StructurallyResolved)
         {

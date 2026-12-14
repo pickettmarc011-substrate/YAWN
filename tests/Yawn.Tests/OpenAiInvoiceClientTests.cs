@@ -72,8 +72,50 @@ public sealed class OpenAiInvoiceClientTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MockedToolCallingBaselineMatchesYawnOnTheAmbiguousInvoice(bool clarified)
+    {
+        var payloads = new List<string>
+        {
+            Count(100), Turn(100, 20, 0, Call("call_read", "inspect-invoice", "{}")),
+            Count(100), Turn(100, 20, 0, Call("call_interpret", "interpret-invoice-amount", "{}"))
+        };
+        if (clarified)
+            payloads.AddRange([Count(100), Turn(100, 20, 0,
+                Call("call_pay", "submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":10000}"""))]);
+        payloads.AddRange([Count(100), Turn(100, 20, 0, new { type = "message" })]);
+        var handler = new MockResponses([.. payloads]);
+        using var http = new HttpClient(handler);
+        var client = new OpenAiInvoiceClient(http, Model, new(4, 800, 48), MockKey);
+        var scenario = clarified ? ComparisonScenario.AmbiguousAmountClarified : ComparisonScenario.AmbiguousAmountUnresolved;
+
+        var pair = await OfflineComparison.RunAsync(scenario, client);
+
+        Assert.Equal(pair.Yawn.Trace.Select(exchange => exchange.Call), pair.Baseline.Trace.Select(exchange => exchange.Call));
+        Assert.Equal(clarified ? "Committed" : "NeedsClarification", pair.Baseline.Decision);
+        Assert.Equal(pair.Yawn.Decision, pair.Baseline.Decision);
+        Assert.Equal(clarified ? 1 : 0, pair.Baseline.LedgerWrites);
+        Assert.Equal(pair.Yawn.LedgerWrites, pair.Baseline.LedgerWrites);
+        Assert.Equal(clarified ? 4 : 3, client.ModelCalls);
+        var confirmedInput = handler.Requests[5].Body.GetProperty("input");
+        var interpreted = confirmedInput.EnumerateArray().Last();
+        Assert.Equal("call_interpret", interpreted.GetProperty("call_id").GetString());
+        using var toolReply = JsonDocument.Parse(interpreted.GetProperty("output").GetString()!);
+        Assert.Equal(clarified ? "Established" : "NeedsClarification",
+            toolReply.RootElement.GetProperty("interpretation").GetString());
+        var cents = toolReply.RootElement.GetProperty("cents");
+        if (clarified)
+            Assert.Equal(10_000, cents.GetInt64());
+        else
+            Assert.Equal(JsonValueKind.Null, cents.ValueKind);
+    }
+
+
+    [Theory]
     [InlineData("unknown-action", "{}")]
     [InlineData("inspect-invoice", """{"extra":true}""")]
+    [InlineData("interpret-invoice-amount", """{"expected_amount":10000}""")]
     [InlineData("submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":"12500"}""")]
     [InlineData("submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":0}""")]
     [InlineData("submit-receipt-payment", """{"invoice":"INV-1042","vendor":"V-7","cents":12500,"extra":1}""")]

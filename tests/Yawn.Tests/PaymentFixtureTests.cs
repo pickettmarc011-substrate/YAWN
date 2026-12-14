@@ -84,7 +84,7 @@ public sealed class PaymentFixtureTests
         {
             "approval" => facts with { Approval = facts.Approval! with { Value = value } },
             "history" => facts with { History = facts.History with { Value = value } },
-            "amount" => facts with { Amount = facts.Amount with { Value = value } },
+            "amount" => facts with { Amount = facts.Amount! with { Value = value } },
             _ => throw new ArgumentException(nameof(source))
         };
         var result = fixture.Execute(candidate, "request");

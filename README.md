@@ -106,11 +106,12 @@ no network calls or simulated delays.
 ## Offline comparison
 
 `compare --offline` runs a scripted tool-calling baseline and YAWN on fresh
-copies of the same invoice. Both use `inspect-invoice` and
-`submit-receipt-payment` with the same four-call limit. The baseline
-chooses its next tool from the transcript. YAWN uses backward planning
-over the inspection snapshot to choose and bind the payment call.
-Both submissions use the same receipt rule and atomic payment guard.
+copies of the same invoice. Both can call `inspect-invoice`,
+`interpret-invoice-amount`, and `submit-receipt-payment` with the same
+four-call limit. The baseline chooses its next tool from the transcript.
+YAWN uses backward planning over the current snapshot once the amount
+is established. Both submissions use the same receipt rule and atomic
+payment guard.
 
 The authorized case should write one simulated entry per run. In the
 suspension case, the vendor changes status at the first submission, after
@@ -119,6 +120,17 @@ Both runs should stop with an empty ledger. The output reports decisions,
 tool calls, ledger writes, and the evidence behind authorization. These
 scripted cases verify the harness. They make no empirical claim about model
 cost, performance, or correctness.
+
+In the ambiguous cases, the invoice lists a USD 125 total and a USD 25
+deposit with a blank balance line. The initial tool result carries the
+text with no verified amount or approval. Both strategies call the same
+interpretation tool. A scripted interpreter proposes an amount from an
+explicit clarification, and the tool admits it as evidence only when it
+matches the authoritative accounts-payable record. The clarified case
+verifies USD 100 outstanding and surfaces a separate approval for that
+amount. Without clarification, both strategies stop after two tool calls
+with an empty ledger. Tests also submit unsupported guesses to the actual
+payment guard to verify that they leave the ledger empty.
 
 The OpenAI adapter implements the same asynchronous tool-selection interface
 as the script. It uses the Responses API with an explicit model and budget.
@@ -132,7 +144,8 @@ The submission tool bundles receipt verification and the payment guard.
 
 The adapter is in `Yawn.Demo` alongside the typed tool contracts. This
 keeps the core independent of HTTP and avoids a new project for the initial
-integration. Tests inject a mock transport and credentials. An explicitly
+integration. Paired tests inject mock Responses tool choices for the
+ambiguous cases and run them against the same tools as YAWN. An explicitly
 constructed adapter can read `OPENAI_API_KEY` from the environment. The
 comparison CLI continues to use the offline script.
 [Responses API function calling](https://developers.openai.com/api/docs/guides/function-calling)

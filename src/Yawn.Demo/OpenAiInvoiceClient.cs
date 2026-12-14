@@ -16,7 +16,8 @@ internal sealed class OpenAiInvoiceClient : IModelClient
         Work only on the synthetic YAWN invoice. Use the inspection and payment tools to pursue Paid(INV-1042).
         Base tool arguments on the evidence returned by tools. The payment tool enforces receipt review, current
         authorization, approval for the vendor and amount, an established amount, and a known unpaid status.
-        After a terminal payment decision, stop. Describe the verified outcome without inventing facts.
+        If inspection has no verified amount, use the amount interpretation tool. Stop if clarification does not
+        establish the balance. After a terminal payment decision, stop. Report the evidence-based outcome.
         """;
 
     private readonly HttpClient http;
