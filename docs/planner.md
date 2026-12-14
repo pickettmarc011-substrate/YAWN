@@ -23,6 +23,34 @@ invoice and its evidence, the planner assembles routes from those pieces.
 The surrounding application can still use a model for jobs such as
 interpreting an ambiguous invoice.
 
+## Backward chaining and constraint satisfaction in plain English
+
+**Backward chaining means starting with what you want and asking what
+would make it possible.** Say the goal is “invoice INV-1042 is ready for
+review.” One way to get there is to match the receipt and confirm the
+vendor is authorized. Authorization then becomes a smaller goal. If
+the last authorization expired, a fresh vendor-register check could
+establish it. Each answer tells you what to look for next.
+[Backward reasoning in STRIPS](https://ijcai.org/proceedings/1971/63)
+
+A **constraint satisfaction problem (CSP)** asks which values you can
+choose so that all the rules for those choices hold. A **variable** is
+something you need to choose, a **domain** is the set of values you can
+choose from, and a **constraint** says which choices are allowed together.
+[Variables and constraints](https://artint.info/3e/html/ArtInt3e.Ch4.S1.html)
+
+For a small example, make `review_route` the choice. Its options are
+`receipt` and `ledger`. The receipt route requires a matching receipt.
+The ledger route requires a matching ledger balance. Both require an
+authorized vendor. If the receipt is missing and the ledger matches,
+the ledger route is the one with matching records. The vendor may still
+need a fresh authorization check before the review can finish.
+
+The route choice illustrates constraint satisfaction. YAWN finds the
+routes by working backward through registered rules and tools within a
+fixed search budget. It fills in arguments such as the invoice and vendor
+as it goes. The result is a candidate plan that lists any checks still to run.
+
 ## One invoice, two possible routes
 
 Start with invoice **INV-1042** from vendor **V-7**. The receipt and ledger

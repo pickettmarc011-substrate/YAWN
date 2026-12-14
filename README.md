@@ -1,15 +1,21 @@
 # YAWN
 
-An invoice is ready to pay. Then its receipt disappears. Should the system
-check the ledger, wait for more evidence, or stop because the vendor was just
-suspended?
+Imagine your company receives a $125 invoice from a vendor. You want software
+to check that the invoice belongs to that vendor, confirm what you owe, and
+make sure it hasn't already been paid. An authorized person still makes
+the final decision on whether to approve that exact payment.
 
-A tool-calling loop can ask a large language model (LLM) what to do after
-each tool result.
-How much of that work can ordinary code do once we know the rules?
-YAWN is a .NET 10 research prototype that turns known
-requirements into plans, checks them against current evidence, and calls the
-model when it needs help interpreting text or drafting a policy rule.
+Now suppose the receipt goes missing after those checks start. Your policy
+might allow the software to compare the invoice with the accounting ledger
+instead. If the vendor has been suspended in the meantime, payment needs
+to stop either way. The software has to decide what to check next as the
+evidence changes.
+
+YAWN is a .NET 10 research prototype that tests how to make those decisions.
+In a tool-calling loop, a large language model (LLM) can choose the next tool
+after each result. YAWN starts with a goal, works backward through rules for
+that job, and checks the evidence as it goes. It can still use a model to
+interpret an ambiguous invoice or draft a rule for review.
 
 In the live invoice comparison, YAWN used **831 model tokens** over 30 runs
 with all routes registered. The LLM tool loop used **83,671**. A hand-coded
@@ -18,11 +24,11 @@ All invoices, approvals, and payments in the project are simulated.
 
 ## Follow one invoice
 
-Suppose the goal is to pay invoice `INV-1042` for $125. YAWN works backward
-from that goal. To submit a payment, it needs an authorized vendor, approval
-for the exact amount, evidence that the invoice is still unpaid, and a
-completed review. Matching the receipt and reconciling the ledger are two
-ways to complete that review.
+The demo starts with invoice `INV-1042` from vendor `V-7` and an approval
+record for $125 already in place. The simulated payment still needs current
+vendor authorization, evidence that the invoice is unpaid, and a completed
+review. Matching the receipt and reconciling the ledger are two ways to
+complete that review.
 
 1. **Plan with what you know.** YAWN selects the receipt route first and
    keeps the ledger route as a candidate. A candidate lists the evidence
@@ -66,7 +72,9 @@ Retry: Replayed. Goal evidence: Satisfied. Ledger entries: 1.
 ```
 
 Add `--suspend-before-payment` to see the same scenario stop with an empty
-ledger. To see the planner on its own, run
+ledger. Run `dotnet run --project src/Yawn.Demo -- pay --offline --require-approval`
+to see the payment pause for approval and resume after a scripted decision.
+To see the planner on its own, run
 `dotnet run --project src/Yawn.Demo -- demo --offline`.
 Run the test suite with `dotnet test`.
 
@@ -102,8 +110,8 @@ tokens. Human review time is unmeasured.
 
 ## Explore the project
 
-- [How the planner works](docs/planner.md) follows the two review routes
-  from the goal to their evidence and explains the candidate output.
+- [How the planner works](docs/planner.md) introduces backward chaining
+  and constraints, then follows both review routes through the demo.
 - [Demo and evaluation guide](docs/running-yawn.md) covers approval, retry,
   comparisons, trace exports, and live API setup.
 - [Architecture](ARCHITECTURE.md) defines how goals, rules, and observations
