@@ -102,6 +102,8 @@ tokens. Human review time is unmeasured.
 
 ## Explore the project
 
+- [How the planner works](docs/planner.md) follows the two review routes
+  from the goal to their evidence and explains the candidate output.
 - [Demo and evaluation guide](docs/running-yawn.md) covers approval, retry,
   comparisons, trace exports, and live API setup.
 - [Architecture](ARCHITECTURE.md) defines how goals, rules, and observations

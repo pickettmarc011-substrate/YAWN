@@ -20,6 +20,9 @@ Use three-valued evaluation: Satisfied, Unsatisfied, Unknown. Missing, expired o
 Planning may provisionally assume unknown conditions to discover candidate paths, but execution must enforce policy. In particular, irreversible actions require fresh, satisfied authorization and safety conditions. A capability that observes vendor status is not interchangeable with one that activates a vendor: learning about the world and changing it are distinct effects. Do not change the world merely to resolve uncertainty.
 
 ## Planning and execution
+The [planner guide](docs/planner.md) walks through the implemented search
+using the invoice demo.
+
 Backward-chain from a grounded goal by matching capability effects and rule conclusions, unifying typed variables, and recursively resolving requirements. Support alternative producers, cycle detection, bounded search and shared dependencies. Candidate paths can include unresolved conditions, clearly marked. Distinguish structural feasibility, current executability and goal satisfaction.
 
 Execute in dependency order; re-evaluate requirements before invocation. Record actual outcomes and observations; never assert possible effects automatically. Verify the goal after execution. Refresh stale evidence, retry transient failures within limits, acquire missing information, request approval, choose an alternative path, suspend or replan as appropriate. A changed condition invalidates dependent steps/paths, not necessarily the entire plan. Maintain reverse dependency indexes. Recheck irreversible actions at the action boundary; use idempotency keys and simulated atomic guards to address check/use races.
