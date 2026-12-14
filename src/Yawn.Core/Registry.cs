@@ -174,6 +174,7 @@ public sealed class Registry
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("Expected a nonblank name.");
+        ValidateValue(name);
     }
 
     private static void ValidateValue(string value)
