@@ -1,17 +1,20 @@
 using Yawn.Core;
 using Yawn.Demo;
 
-if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payment"])
+if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payment"]
+    or ["pay", "--offline", "--require-approval"] or ["pay", "--offline", "--require-approval", "--deny-approval"])
 {
     var clock = new FixtureClock(InvoiceFixture.PlanningTime);
     const long cents = 12_500;
     const string request = "demo-payment-1";
-    var payment = new PaymentFixture(clock, PaymentFacts.At(clock.Now, cents));
+    var facts = PaymentFacts.At(clock.Now, cents);
+    var approvalWorkflow = args.Length >= 3 && args[2] == "--require-approval";
+    var payment = new PaymentFixture(clock, approvalWorkflow ? facts with { Approval = null } : facts);
     var candidate = payment.FindReceiptPaymentPlan(cents);
     Console.WriteLine($"Goal: {payment.Goal}");
     Console.WriteLine($"Receipt-based payment candidate: node {candidate.RootId}, cost {candidate.Cost}");
     clock.Now = clock.Now.AddMinutes(1);
-    if (args.Length == 3)
+    if (args is ["pay", "--offline", "--suspend-before-payment"])
     {
         var existing = payment.Facts;
         payment.Facts = existing with
@@ -27,17 +30,18 @@ if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payme
     }
 
     var attempt = payment.Execute(candidate, request);
-    Console.WriteLine($"Guard at {attempt.CheckedAt:O} for {attempt.Payment.ProducerId}@{attempt.Payment.ProducerVersion}");
-    foreach (var check in attempt.Checks)
+    PrintPaymentAttempt(attempt);
+    if (attempt.Outcome == PaymentOutcome.AwaitingApproval && attempt.Approval is { } pending)
     {
-        var ids = string.Join(", ", check.EvidenceIds);
-        Console.WriteLine($"  {check.Condition}: {check.Value} ({check.Basis}; evidence: {ids})");
+        var waiting = payment.Execute(candidate, request);
+        Console.WriteLine($"Rerun: {waiting.Outcome}. Approval: {waiting.Approval?.Id}. Ledger entries: {waiting.LedgerCount}.");
+        clock.Now = clock.Now.AddMinutes(1);
+        var decision = args.Length == 4 ? ApprovalStatus.Denied : ApprovalStatus.Approved;
+        var recorded = payment.DecideApproval(pending.Id, decision, "scripted-demo-reviewer");
+        Console.WriteLine($"Decision: {recorded.Status} for {recorded.Id} by {recorded.Reviewer} at {recorded.DecidedAt:O}.");
+        attempt = payment.Execute(candidate, request);
+        PrintPaymentAttempt(attempt);
     }
-    if (attempt.InvalidatedNodeId is { } id)
-        Console.WriteLine($"Payment node {id} invalidated.");
-    else if (attempt.Entry is { } entry)
-        Console.WriteLine($"Simulated payment: {entry.Cents} USD cents for {entry.Invoice.Value} ({entry.RequestKey}).");
-    Console.WriteLine($"{attempt.Outcome}. Goal evidence: {attempt.GoalEvidence.Value}. Ledger entries: {attempt.LedgerCount}.");
     if (attempt.Outcome == PaymentOutcome.Committed)
     {
         var retry = payment.Execute(candidate, request);
@@ -85,6 +89,8 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- execute --offline --suspended-vendor
           dotnet run --project src/Yawn.Demo -- pay --offline
           dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
+          dotnet run --project src/Yawn.Demo -- pay --offline --require-approval
+          dotnet run --project src/Yawn.Demo -- pay --offline --require-approval --deny-approval
         """);
     return 2;
 }
@@ -122,3 +128,20 @@ for (var i = 0; i < result.Candidates.Length; i++)
 Console.WriteLine();
 Console.WriteLine($"Goal evidence after planning: {fixture.Evaluator.Evaluate(fixture.Goal).Value}");
 return 0;
+
+static void PrintPaymentAttempt(PaymentResult attempt)
+{
+    Console.WriteLine($"Guard at {attempt.CheckedAt:O} for {attempt.Payment.ProducerId}@{attempt.Payment.ProducerVersion}");
+    foreach (var check in attempt.Checks)
+    {
+        var evidence = check.EvidenceIds.Count == 0 ? "" : $"; evidence: {string.Join(", ", check.EvidenceIds)}";
+        Console.WriteLine($"  {check.Condition}: {check.Value} ({check.Basis}{evidence})");
+    }
+    if (attempt.Approval is { Status: ApprovalStatus.Pending } pending)
+        Console.WriteLine($"Approval request: {pending.Id} pending for {pending.Scope}.");
+    if (attempt.InvalidatedNodeId is { } id)
+        Console.WriteLine($"Payment node {id} invalidated.");
+    else if (attempt.Entry is { } entry)
+        Console.WriteLine($"Simulated payment: {entry.Cents} USD cents for {entry.Invoice.Value} ({entry.RequestKey}).");
+    Console.WriteLine($"{attempt.Outcome}. Goal evidence: {attempt.GoalEvidence.Value}. Ledger entries: {attempt.LedgerCount}.");
+}

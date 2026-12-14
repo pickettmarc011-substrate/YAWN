@@ -20,6 +20,8 @@ dotnet run --project src/Yawn.Demo -- execute --offline
 dotnet run --project src/Yawn.Demo -- execute --offline --suspended-vendor
 dotnet run --project src/Yawn.Demo -- pay --offline
 dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
+dotnet run --project src/Yawn.Demo -- pay --offline --require-approval
+dotnet run --project src/Yawn.Demo -- pay --offline --require-approval --deny-approval
 ```
 
 The fixture has a fixed timestamp and an expired vendor authorization.
@@ -53,6 +55,15 @@ each with its own expiry. Planning and execution each read that view into a
 separate evidence snapshot, so a newer register state can revoke an earlier
 decision. An amount is represented as integer USD cents, and the ledger and
 idempotency state live for the duration of one fixture run.
+
+The `--require-approval` scenarios start without approval evidence. The
+executor creates one request for the invoice, vendor, and exact amount once
+the other guards pass. A rerun while waiting returns the same request ID and
+leaves the ledger empty. A labeled scripted reviewer then grants or denies the
+request. A grant expires after five fixture minutes and is evaluated alongside
+the other current evidence when the same candidate resumes. A denial closes
+that request and leaves the ledger empty. Approval state lives in memory with
+the fixture.
 
 ## Semantics and implementation decisions
 

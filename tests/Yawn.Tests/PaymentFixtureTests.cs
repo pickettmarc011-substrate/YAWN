@@ -82,7 +82,7 @@ public sealed class PaymentFixtureTests
         var facts = fixture.Facts;
         fixture.Facts = source switch
         {
-            "approval" => facts with { Approval = facts.Approval with { Value = value } },
+            "approval" => facts with { Approval = facts.Approval! with { Value = value } },
             "history" => facts with { History = facts.History with { Value = value } },
             "amount" => facts with { Amount = facts.Amount with { Value = value } },
             _ => throw new ArgumentException(nameof(source))
@@ -113,7 +113,7 @@ public sealed class PaymentFixtureTests
     {
         var (fixture, clock) = SetUp();
         var candidate = fixture.FindReceiptPaymentPlan(Cents);
-        clock.Now = fixture.Facts.Approval.ExpiresAt!.Value;
+        clock.Now = fixture.Facts.Approval!.ExpiresAt!.Value;
 
         var result = fixture.Execute(candidate, "request");
         Assert.Equal(PaymentOutcome.Blocked, result.Outcome);

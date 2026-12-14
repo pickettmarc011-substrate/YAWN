@@ -5,18 +5,23 @@ using static Yawn.Demo.InvoiceFixture;
 
 namespace Yawn.Demo;
 
-internal enum PaymentOutcome { Committed, Replayed, Duplicate, Blocked }
+internal enum PaymentOutcome { Committed, Replayed, Duplicate, Blocked, AwaitingApproval, Denied }
+internal enum ApprovalStatus { Pending, Approved, Denied }
+
+internal sealed record ApprovalRequest(
+    string Id, Condition Scope, DateTimeOffset RequestedAt, ApprovalStatus Status = ApprovalStatus.Pending,
+    DateTimeOffset? DecidedAt = null, string? Reviewer = null);
 
 internal sealed record PaymentEntry(string RequestKey, Term Invoice, Term Vendor, long Cents, DateTimeOffset CommittedAt);
 internal sealed record PaymentCheck(Condition Condition, Truth Value, string Basis, IReadOnlyList<string> EvidenceIds);
 internal sealed record PaymentResult(
     PaymentOutcome Outcome, PlanNode Payment, DateTimeOffset CheckedAt, ImmutableArray<PaymentCheck> Checks,
-    PaymentEntry? Entry, Evaluation GoalEvidence, int LedgerCount)
+    PaymentEntry? Entry, Evaluation GoalEvidence, int LedgerCount, ApprovalRequest? Approval)
 {
-    public int? InvalidatedNodeId => Outcome == PaymentOutcome.Blocked ? Payment.Id : null;
+    public int? InvalidatedNodeId => Outcome is PaymentOutcome.Blocked or PaymentOutcome.Denied ? Payment.Id : null;
 }
 
-internal sealed record PaymentFacts(Observation Authorization, Observation Approval, Observation History, Observation Amount)
+internal sealed record PaymentFacts(Observation Authorization, Observation? Approval, Observation History, Observation Amount)
 {
     public static PaymentFacts At(DateTimeOffset now, long cents)
     {
@@ -37,6 +42,7 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
 {
     private readonly object gate = new();
     private readonly Dictionary<Term, PaymentEntry> ledger = [];
+    private readonly Dictionary<Condition, ApprovalRequest> approvals = [];
     private PaymentFacts facts = initialFacts;
     public Condition Goal { get; } = new("Paid", [InvoiceId]);
 
@@ -61,6 +67,30 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         candidate.Nodes.Any(node => node.ProducerId == ReceiptRuleId) &&
         candidate.Nodes.Any(node => node.Id == candidate.RootId && node.ProducerId == PaymentContract.Id));
 
+    public ApprovalRequest DecideApproval(string id, ApprovalStatus decision, string reviewer)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reviewer);
+        if (decision is not (ApprovalStatus.Approved or ApprovalStatus.Denied))
+            throw new ArgumentOutOfRangeException(nameof(decision));
+
+        lock (gate)
+        {
+            var request = approvals.Values.SingleOrDefault(item => item.Id == id)
+                ?? throw new ArgumentException($"Unknown approval request {id}.", nameof(id));
+            if (request.Status == decision && request.Reviewer == reviewer)
+                return request;
+            if (request.Status != ApprovalStatus.Pending)
+                throw new InvalidOperationException("The approval request already has a decision.");
+
+            var now = clock.GetUtcNow();
+            if (now < request.RequestedAt)
+                throw new InvalidOperationException("The decision time precedes the approval request.");
+            var decided = request with { Status = decision, DecidedAt = now, Reviewer = reviewer };
+            approvals[request.Scope] = decided;
+            return decided;
+        }
+    }
+
     public PaymentResult Execute(PlanCandidate candidate, string requestKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
@@ -83,6 +113,9 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         {
             var now = clock.GetUtcNow();
             var snapshot = ReadSnapshot(now);
+            var approvalCondition = PaymentContract.Requires.Single(requirement => requirement.Predicate == "PaymentApproved")
+                .Bind(payment.Bindings);
+            approvals.TryGetValue(approvalCondition, out var approval);
             if (ledger.TryGetValue(InvoiceId, out var prior))
             {
                 var replay = prior.RequestKey == requestKey && prior.Cents == cents;
@@ -108,7 +141,24 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
                     evidence.CurrentObservationIds);
             })];
 
-            if (checks.Any(check => check.Value != Truth.Satisfied))
+            if (approval?.Status == ApprovalStatus.Denied)
+                return Result(PaymentOutcome.Denied, checks, null, snapshot);
+
+            if (checks.Any(check => !check.Condition.Equals(approvalCondition) && check.Value != Truth.Satisfied))
+                return Result(PaymentOutcome.Blocked, checks, null, snapshot);
+
+            var approvalEvidence = snapshot.Evaluator.Evaluate(approvalCondition, now);
+            if (approval?.Status == ApprovalStatus.Pending ||
+                approval is null && approvalEvidence.Status == EvidenceStatus.Missing)
+            {
+                if (approval is null)
+                {
+                    approval = new($"approval-request-{approvals.Count + 1}", approvalCondition, now);
+                    approvals.Add(approvalCondition, approval);
+                }
+                return Result(PaymentOutcome.AwaitingApproval, checks, null, snapshot);
+            }
+            if (approvalEvidence.Value != Truth.Satisfied)
                 return Result(PaymentOutcome.Blocked, checks, null, snapshot);
 
             var entry = new PaymentEntry(requestKey, InvoiceId, VendorId, cents, now);
@@ -117,19 +167,34 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
 
             PaymentResult Result(PaymentOutcome outcome, ImmutableArray<PaymentCheck> trace,
                 PaymentEntry? entry, InvoiceFixture current) =>
-                new(outcome, payment, now, trace, entry, current.Evaluator.Evaluate(Goal, now), ledger.Count);
+                new(outcome, payment, now, trace, entry, current.Evaluator.Evaluate(Goal, now), ledger.Count, approval);
         }
     }
 
     private InvoiceFixture ReadSnapshot(DateTimeOffset now)
     {
-        Observation[] observations = [facts.Authorization, facts.Approval, facts.History, facts.Amount];
+        var observations = new List<Observation> { facts.Authorization, facts.Amount };
+        if (facts.Approval is { } seededApproval)
+            observations.Add(seededApproval);
+        foreach (var approval in approvals.Values)
+        {
+            if (approval.DecidedAt is not { } decidedAt)
+                continue;
+            var granted = approval.Status == ApprovalStatus.Approved;
+            observations.Add(new($"{approval.Id}-decision", approval.Scope,
+                granted ? Truth.Satisfied : Truth.Unsatisfied, "synthetic-approval-register",
+                $"decision recorded for {approval.Reviewer}", decidedAt, granted ? decidedAt.AddMinutes(5) : null,
+                $"synthetic-approval-register/{approval.Id}"));
+        }
+
         if (ledger.TryGetValue(InvoiceId, out var entry))
         {
-            observations[2] = LedgerObservation("simulated-ledger-history", new("Unpaid", [entry.Invoice]),
-                Truth.Unsatisfied, entry);
-            observations = [.. observations, LedgerObservation("simulated-ledger-payment", Goal, Truth.Satisfied, entry)];
+            observations.Add(LedgerObservation("simulated-ledger-history", new("Unpaid", [entry.Invoice]),
+                Truth.Unsatisfied, entry));
+            observations.Add(LedgerObservation("simulated-ledger-payment", Goal, Truth.Satisfied, entry));
         }
+        else
+            observations.Add(facts.History);
         return new InvoiceFixture(missingReceipt: false, new FixtureClock(now), observations);
     }
 
