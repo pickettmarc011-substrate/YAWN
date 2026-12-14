@@ -175,6 +175,8 @@ describes the interpretation response format.
 
 The [first live pilot](docs/first-live-pilot.md) records the code revision,
 protocol, budgets, and observed results.
+The [first held-out live evaluation](docs/held-out-live-evaluation-v1.md)
+reports three paired repeats on five fixtures, including token use by purpose.
 
 ### Trace export and held-out cases
 
