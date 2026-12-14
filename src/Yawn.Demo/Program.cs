@@ -2,7 +2,11 @@ using Yawn.Demo;
 
 if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-receipt"]))
 {
-    Console.Error.WriteLine("Usage: dotnet run --project src/Yawn.Demo -- demo --offline [--missing-receipt]");
+    Console.Error.WriteLine("""
+        Choose one command:
+          dotnet run --project src/Yawn.Demo -- demo --offline
+          dotnet run --project src/Yawn.Demo -- demo --offline --missing-receipt
+        """);
     return 2;
 }
 
