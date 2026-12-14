@@ -5,7 +5,7 @@ using static Yawn.Demo.InvoiceFixture;
 
 namespace Yawn.Demo;
 
-internal enum PaymentOutcome { Committed, Replayed, Duplicate, Blocked, AwaitingApproval, Denied }
+internal enum PaymentOutcome { Committed, Replayed, Duplicate, Blocked, AwaitingApproval, Denied, Suspended }
 internal enum ApprovalStatus { Pending, Approved, Denied }
 
 internal sealed record ApprovalRequest(
@@ -16,7 +16,8 @@ internal sealed record PaymentEntry(string RequestKey, Term Invoice, Term Vendor
 internal sealed record PaymentCheck(Condition Condition, Truth Value, string Basis, IReadOnlyList<string> EvidenceIds);
 internal sealed record PaymentResult(
     PaymentOutcome Outcome, PlanNode Payment, DateTimeOffset CheckedAt, ImmutableArray<PaymentCheck> Checks,
-    PaymentEntry? Entry, Evaluation GoalEvidence, int LedgerCount, ApprovalRequest? Approval, ReviewResult? Review)
+    PaymentEntry? Entry, Evaluation GoalEvidence, int LedgerCount, ApprovalRequest? Approval, ReviewResult? Review,
+    ImmutableArray<VendorReadAttempt> VendorReads)
 {
     public int? InvalidatedNodeId => Outcome is PaymentOutcome.Blocked or PaymentOutcome.Denied ? Payment.Id : null;
 }
@@ -135,7 +136,7 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         }
     }
 
-    public PaymentResult Execute(PlanCandidate candidate, string requestKey)
+    public PaymentResult Execute(PlanCandidate candidate, string requestKey, VendorRetrySchedule? vendorRetry = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
         var payment = candidate.Nodes.Single(node => node.Id == candidate.RootId);
@@ -158,17 +159,29 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
         lock (gate)
         {
             var now = clock.GetUtcNow();
-            var snapshot = ReadSnapshot(now);
             var approvalCondition = PaymentContract.Requires.Single(requirement => requirement.Predicate == "PaymentApproved")
                 .Bind(payment.Bindings);
             approvals.TryGetValue(approvalCondition, out var approval);
             ReviewResult? review = null;
+            ImmutableArray<VendorReadAttempt> vendorReads = [];
             if (ledger.TryGetValue(InvoiceId, out var prior))
             {
                 var replay = prior.RequestKey == requestKey && prior.Cents == cents;
-                return Result(replay ? PaymentOutcome.Replayed : PaymentOutcome.Duplicate, [], prior, snapshot);
+                return Result(replay ? PaymentOutcome.Replayed : PaymentOutcome.Duplicate, [], prior, ReadSnapshot(now));
             }
 
+            Observation? observedAuthorization = null;
+            if (vendorRetry is not null)
+            {
+                vendorReads = vendorRetry.Read(facts.Authorization, now);
+                observedAuthorization = vendorReads[^1].Observation;
+                if (observedAuthorization is null)
+                    return Result(PaymentOutcome.Suspended,
+                        [new(new Condition("Authorized", [VendorId]), Truth.Unknown, "Vendor read budget exhausted", [])],
+                        null, ReadSnapshot(now));
+            }
+
+            var snapshot = ReadSnapshot(now, observedAuthorization);
             review = snapshot.Executor.Verify(candidate with { RootId = reviewNode.Id });
             ImmutableArray<PaymentCheck> checks = [.. PaymentContract.Requires.Select(requirement =>
             {
@@ -211,17 +224,18 @@ internal sealed class PaymentFixture(TimeProvider clock, PaymentFacts initialFac
 
             var entry = new PaymentEntry(requestKey, InvoiceId, VendorId, cents, now);
             ledger.Add(entry.Invoice, entry);
-            return Result(PaymentOutcome.Committed, checks, entry, ReadSnapshot(now));
+            return Result(PaymentOutcome.Committed, checks, entry, ReadSnapshot(now, observedAuthorization));
 
             PaymentResult Result(PaymentOutcome outcome, ImmutableArray<PaymentCheck> trace,
                 PaymentEntry? entry, InvoiceFixture current) =>
-                new(outcome, payment, now, trace, entry, current.Evaluator.Evaluate(Goal, now), ledger.Count, approval, review);
+                new(outcome, payment, now, trace, entry, current.Evaluator.Evaluate(Goal, now), ledger.Count, approval,
+                    review, vendorReads);
         }
     }
 
-    private InvoiceFixture ReadSnapshot(DateTimeOffset now)
+    private InvoiceFixture ReadSnapshot(DateTimeOffset now, Observation? observedAuthorization = null)
     {
-        var observations = new List<Observation> { facts.Authorization, facts.Amount };
+        var observations = new List<Observation> { observedAuthorization ?? facts.Authorization, facts.Amount };
         if (facts.Approval is { } seededApproval)
             observations.Add(seededApproval);
         foreach (var approval in approvals.Values)

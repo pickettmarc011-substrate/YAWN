@@ -4,7 +4,10 @@ using Yawn.Demo;
 if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payment"]
     or ["pay", "--offline", "--require-approval"] or ["pay", "--offline", "--require-approval", "--deny-approval"]
     or ["pay", "--offline", "--recover-missing-receipt"]
-    or ["pay", "--offline", "--recover-missing-receipt", "--suspend-before-payment"])
+    or ["pay", "--offline", "--recover-missing-receipt", "--suspend-before-payment"]
+    or ["pay", "--offline", "--retry-vendor-read"]
+    or ["pay", "--offline", "--retry-vendor-read", "--vendor-read-outage"]
+    or ["pay", "--offline", "--retry-vendor-read", "--suspend-before-payment"])
 {
     var clock = new FixtureClock(InvoiceFixture.PlanningTime);
     const long cents = 12_500;
@@ -12,6 +15,12 @@ if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payme
     var facts = PaymentFacts.At(clock.Now, cents);
     var approvalWorkflow = args.Length >= 3 && args[2] == "--require-approval";
     var recovery = args.Length >= 3 && args[2] == "--recover-missing-receipt";
+    var vendorRetry = args is ["pay", "--offline", "--retry-vendor-read", ..] ? args[^1] switch
+    {
+        "--vendor-read-outage" => new VendorRetrySchedule(3, [1, 2, 3]),
+        "--suspend-before-payment" => new VendorRetrySchedule(3, []),
+        _ => new VendorRetrySchedule(3, [1])
+    } : null;
     var payment = new PaymentFixture(clock, approvalWorkflow ? facts with { Approval = null } : facts);
     var planning = payment.Plan(cents);
     var candidate = PaymentFixture.FindPaymentCandidate(planning, InvoiceFixture.ReceiptRuleId);
@@ -56,7 +65,7 @@ if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payme
     }
     else
     {
-        attempt = payment.Execute(candidate, request);
+        attempt = payment.Execute(candidate, request, vendorRetry);
         PrintPaymentAttempt(attempt);
     }
     if (attempt.Outcome == PaymentOutcome.AwaitingApproval && attempt.Approval is { } pending)
@@ -121,6 +130,9 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- pay --offline --require-approval --deny-approval
           dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt
           dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt --suspend-before-payment
+          dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read
+          dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --vendor-read-outage
+          dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --suspend-before-payment
         """);
     return 2;
 }
@@ -161,7 +173,17 @@ return 0;
 
 static void PrintPaymentAttempt(PaymentResult attempt)
 {
-    Console.WriteLine($"Guard at {attempt.CheckedAt:O} for {attempt.Payment.ProducerId}@{attempt.Payment.ProducerVersion}");
+    foreach (var read in attempt.VendorReads)
+    {
+        var detail = read.Observation is { } observation
+            ? $"{observation.GroundCondition} is {observation.Value} ({observation.Id})"
+            : "transient failure";
+        Console.WriteLine($"Vendor read {read.Number} at {read.At:O}: {detail}.");
+    }
+    if (attempt.Outcome == PaymentOutcome.Suspended)
+        Console.WriteLine($"Payment suspended at {attempt.CheckedAt:O} before invoking the payment guard.");
+    else
+        Console.WriteLine($"Guard at {attempt.CheckedAt:O} for {attempt.Payment.ProducerId}@{attempt.Payment.ProducerVersion}");
     foreach (var check in attempt.Checks)
     {
         var evidence = check.EvidenceIds.Count == 0 ? "" : $"; evidence: {string.Join(", ", check.EvidenceIds)}";

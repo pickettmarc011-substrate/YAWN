@@ -24,6 +24,9 @@ dotnet run --project src/Yawn.Demo -- pay --offline --require-approval
 dotnet run --project src/Yawn.Demo -- pay --offline --require-approval --deny-approval
 dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt
 dotnet run --project src/Yawn.Demo -- pay --offline --recover-missing-receipt --suspend-before-payment
+dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read
+dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --vendor-read-outage
+dotnet run --project src/Yawn.Demo -- pay --offline --retry-vendor-read --suspend-before-payment
 ```
 
 The fixture has a fixed timestamp and an expired vendor authorization.
@@ -75,6 +78,15 @@ fresh comparison of invoice and ledger cents to verify review readiness,
 then goes through the same atomic payment guard. Vendor suspension blocks the
 first attempt and suppresses fallback. Tests also exercise the ledger
 candidate directly with a suspended vendor.
+
+The vendor-read scenarios use a three-attempt budget and a deterministic
+fault schedule. A transient failure contributes no observation. The default
+scenario fails once, then records fresh register evidence and checks the
+payment guards. A continuing outage suspends the payment with authorization
+unknown, even when the plan had a positive authorization. A successful
+read that confirms suspension stops after one attempt. The read cannot
+extend the validity of the register entry. Attempts are synchronous, with
+no network calls or simulated delays.
 
 ## Semantics and implementation decisions
 
