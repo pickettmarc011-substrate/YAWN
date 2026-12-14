@@ -1,4 +1,79 @@
+using Yawn.Core;
 using Yawn.Demo;
+
+if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payment"])
+{
+    var clock = new FixtureClock(InvoiceFixture.PlanningTime);
+    const long cents = 12_500;
+    const string request = "demo-payment-1";
+    var payment = new PaymentFixture(clock, PaymentFacts.At(clock.Now, cents));
+    var candidate = payment.FindReceiptPaymentPlan(cents);
+    Console.WriteLine($"Goal: {payment.Goal}");
+    Console.WriteLine($"Receipt-based payment candidate: node {candidate.RootId}, cost {candidate.Cost}");
+    clock.Now = clock.Now.AddMinutes(1);
+    if (args.Length == 3)
+    {
+        var existing = payment.Facts;
+        payment.Facts = existing with
+        {
+            Authorization = existing.Authorization with
+            {
+                Id = "vendor-suspended",
+                EvidenceReference = "synthetic-payment-fixture/vendor-suspended",
+                Value = Truth.Unsatisfied,
+                ObservedAt = clock.Now
+            }
+        };
+    }
+
+    var attempt = payment.Execute(candidate, request);
+    Console.WriteLine($"Guard at {attempt.CheckedAt:O} for {attempt.Payment.ProducerId}@{attempt.Payment.ProducerVersion}");
+    foreach (var check in attempt.Checks)
+    {
+        var ids = string.Join(", ", check.EvidenceIds);
+        Console.WriteLine($"  {check.Condition}: {check.Value} ({check.Basis}; evidence: {ids})");
+    }
+    if (attempt.InvalidatedNodeId is { } id)
+        Console.WriteLine($"Payment node {id} invalidated.");
+    else if (attempt.Entry is { } entry)
+        Console.WriteLine($"Simulated payment: {entry.Cents} USD cents for {entry.Invoice.Value} ({entry.RequestKey}).");
+    Console.WriteLine($"{attempt.Outcome}. Goal evidence: {attempt.GoalEvidence.Value}. Ledger entries: {attempt.LedgerCount}.");
+    if (attempt.Outcome == PaymentOutcome.Committed)
+    {
+        var retry = payment.Execute(candidate, request);
+        Console.WriteLine($"Retry: {retry.Outcome}. Goal evidence: {retry.GoalEvidence.Value}. Ledger entries: {retry.LedgerCount}.");
+    }
+    return 0;
+}
+
+if (args is ["execute", "--offline"] or ["execute", "--offline", "--suspended-vendor"])
+{
+    var suspended = args.Length == 3;
+    var clock = new FixtureClock(InvoiceFixture.PlanningTime);
+    var scenario = new InvoiceFixture(missingReceipt: false, clock);
+    var candidate = scenario.FindReceiptPlan();
+    clock.Now = clock.Now.AddMinutes(1);
+    var review = scenario.Executor.Execute(candidate, _ => suspended ? Truth.Unsatisfied : Truth.Satisfied);
+    Console.WriteLine($"Goal: {scenario.Goal}");
+    Console.WriteLine($"Receipt candidate: node {candidate.RootId}, cost {candidate.Cost}");
+    if (review.VendorObservation is { } observation)
+    {
+        Console.WriteLine($"Observed {observation.GroundCondition}: {observation.Value}");
+        Console.WriteLine($"  {observation.Id}, {observation.Source}, {observation.ObservedAt:O} to {observation.ExpiresAt:O}");
+    }
+    foreach (var check in review.Prerequisites)
+    {
+        var evidenceIds = string.Join(", ", check.Evidence.CurrentObservationIds);
+        Console.WriteLine($"Rechecked node {check.NodeId}: {check.Condition} is {check.Evidence.Value} " +
+            $"({check.Evidence.Status}; evidence: {evidenceIds})");
+    }
+    Console.WriteLine($"Rule {review.Rule.ProducerId}@{review.Rule.ProducerVersion}: premise {review.Premise}");
+    if (review.InvalidatedNodeId is { } nodeId)
+        Console.WriteLine($"Stopped at {review.CheckedAt:O}: node {nodeId} invalidated. Goal unverified.");
+    else
+        Console.WriteLine($"Verified at {review.CheckedAt:O}: {review.Rule.Condition}");
+    return 0;
+}
 
 if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-receipt"]))
 {
@@ -6,6 +81,10 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
         Choose one command:
           dotnet run --project src/Yawn.Demo -- demo --offline
           dotnet run --project src/Yawn.Demo -- demo --offline --missing-receipt
+          dotnet run --project src/Yawn.Demo -- execute --offline
+          dotnet run --project src/Yawn.Demo -- execute --offline --suspended-vendor
+          dotnet run --project src/Yawn.Demo -- pay --offline
+          dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
         """);
     return 2;
 }

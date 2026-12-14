@@ -2,9 +2,10 @@
 
 YAWN investigates whether governed, formal knowledge can reduce repeated
 inference in business processes. This .NET 10 prototype implements the typed
-formal core and backward planner (stages 1 and 2). The synthetic invoice
-example demonstrates planning behavior. Empirical model comparisons are
-future work.
+formal core and backward planner (stages 1 and 2), plus receipt review and
+simulated payment as an initial Stage 3 implementation. The synthetic invoice
+example demonstrates planning and evidence-driven verification. Empirical
+model comparisons are future work.
 
 ## Run locally
 
@@ -15,6 +16,10 @@ dotnet build
 dotnet test --no-build
 dotnet run --project src/Yawn.Demo -- demo --offline
 dotnet run --project src/Yawn.Demo -- demo --offline --missing-receipt
+dotnet run --project src/Yawn.Demo -- execute --offline
+dotnet run --project src/Yawn.Demo -- execute --offline --suspended-vendor
+dotnet run --project src/Yawn.Demo -- pay --offline
+dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
 ```
 
 The fixture has a fixed timestamp and an expired vendor authorization.
@@ -24,6 +29,30 @@ vendor-register check. With `--missing-receipt`, the receipt route reports an
 unresolved condition and the ledger route remains structurally resolved.
 The CLI prints node dependencies, producer versions, bindings, and current
 evidence. In both cases goal evidence is `Unknown` after planning.
+
+Both execution commands select the same receipt-review candidate. They advance
+the fixture clock and query the synthetic vendor register. Fresh authorization
+yields a verified conclusion with a versioned rule and traceable evidence IDs.
+A suspended vendor yields explicit negative evidence, invalidates the receipt
+rule node, and leaves the goal unverified. The executor checks the bound rule
+against current evidence on every verification. The derivation is a traced
+result, and the evidence store contains only observations. This keeps an expired
+authorization from leaving behind an apparently current derived conclusion.
+
+Both payment commands plan while the same invoice is payable. The simulator
+then checks receipt review, vendor authorization, approval for the exact vendor
+and amount, known unpaid status, and the amount again under the same lock that
+protects authority updates and the ledger write. In the suspension scenario
+the new authority snapshot blocks payment and the ledger stays empty. The
+success scenario writes one entry and replays the same request key without
+writing again. A different key for the paid invoice is a duplicate. The
+`Paid` goal is verified from the committed ledger entry.
+
+Payment authority facts are a point-in-time view of the synthetic registers,
+each with its own expiry. Planning and execution each read that view into a
+separate evidence snapshot, so a newer register state can revoke an earlier
+decision. An amount is represented as integer USD cents, and the ledger and
+idempotency state live for the duration of one fixture run.
 
 ## Semantics and implementation decisions
 

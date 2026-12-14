@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Yawn.Core\Yawn.Core.csproj" />
+    <ProjectReference Include="..\..\src\Yawn.Demo\Yawn.Demo.csproj" />
   </ItemGroup>
 
 </Project>

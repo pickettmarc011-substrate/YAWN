@@ -67,7 +67,7 @@ public sealed class EvidenceEvaluator(Registry registry, EvidenceStore store, Ti
 
     public Truth Evaluate(Expression expression) => Evaluate(expression, GetUtcNow());
 
-    private Truth Evaluate(Expression expression, DateTimeOffset asOf) => expression switch
+    public Truth Evaluate(Expression expression, DateTimeOffset asOf) => expression switch
     {
         Expression.Atom atom => Evaluate(atom.Condition, asOf).Value,
         Expression.And and => Kleene.And(Evaluate(and.Left, asOf), Evaluate(and.Right, asOf)),

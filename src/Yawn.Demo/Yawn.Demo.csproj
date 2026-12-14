@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Yawn.Core\Yawn.Core.csproj" />
+    <InternalsVisibleTo Include="Yawn.Tests" />
   </ItemGroup>
 
   <PropertyGroup>
