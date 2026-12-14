@@ -18,6 +18,9 @@ dotnet run --project src/Yawn.Demo -- demo --offline
 dotnet run --project src/Yawn.Demo -- demo --offline --missing-receipt
 dotnet run --project src/Yawn.Demo -- execute --offline
 dotnet run --project src/Yawn.Demo -- execute --offline --suspended-vendor
+dotnet run --project src/Yawn.Demo -- execute --offline --composite
+dotnet run --project src/Yawn.Demo -- execute --offline --composite --suspended-vendor
+dotnet run --project src/Yawn.Demo -- execute --offline --composite --missing-receipt
 dotnet run --project src/Yawn.Demo -- pay --offline
 dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
 dotnet run --project src/Yawn.Demo -- pay --offline --require-approval
@@ -45,6 +48,17 @@ rule node, and leaves the goal unverified. The executor checks the bound rule
 against current evidence on every verification. The derivation is a traced
 result, and the evidence store contains only observations. This keeps an expired
 authorization from leaving behind an apparently current derived conclusion.
+
+The optional `review-receipt@1` composite has the same capability contract
+shape as a primitive. Its external prerequisites are the invoice-vendor
+link and receipt match. Execution expands it into the existing vendor
+observation and receipt rule. The observer runs when authorization is
+unknown and the external prerequisites are satisfied. The rule always
+checks authorization before verifying readiness. The trace names both
+child versions and shows the evidence behind the outcome. This is a single
+validated composition with a primitive observer and a pure rule, so cycles
+and action children are rejected at construction. Payment retains its own
+approval and ledger guards.
 
 Both payment commands plan while the same invoice is payable. The simulator
 then checks receipt review, vendor authorization, approval for the exact vendor
@@ -104,8 +118,7 @@ no network calls or simulated delays.
 - The registry selects one active version per capability or rule ID. Rules in
   this milestone are authored with the fixture. A rule's conclusion is a
   planning target supported by its premise, and planning leaves the evidence
-  store untouched. The governance lifecycle and composite capabilities belong
-  to later stages.
+  store untouched. The governance lifecycle belongs to a later stage.
 - The planner uses predicate and polarity to index possible producers. It
   matches typed effects, then fills remaining variables from supplied inputs
   or ordinally enumerated finite domains. It merges identical subplans within

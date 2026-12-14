@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Yawn.Core;
 
 public enum Truth { Unknown, Satisfied, Unsatisfied }
-public enum CapabilityKind { Observe, Compute, Interpret, Act }
+public enum CapabilityKind { Observe, Compute, Interpret, Act, Composite }
 
 public sealed record Parameter(string Name, string Type);
 public sealed record Term(string Type, string Value, bool IsVariable)

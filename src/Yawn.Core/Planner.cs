@@ -165,6 +165,7 @@ public sealed class Planner
                         var explanation = producer.Capability?.Kind switch
                         {
                             CapabilityKind.Observe => "May acquire evidence for this condition.",
+                            CapabilityKind.Composite => "May establish this condition through its child steps.",
                             null => "Derives the conclusion if the premise is established.",
                             _ => "Declares this condition as a possible effect."
                         };

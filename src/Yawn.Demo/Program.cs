@@ -87,16 +87,26 @@ if (args is ["pay", "--offline"] or ["pay", "--offline", "--suspend-before-payme
     return 0;
 }
 
-if (args is ["execute", "--offline"] or ["execute", "--offline", "--suspended-vendor"])
+if (args is ["execute", "--offline"] or ["execute", "--offline", "--suspended-vendor"]
+    or ["execute", "--offline", "--composite"] or ["execute", "--offline", "--composite", "--suspended-vendor"]
+    or ["execute", "--offline", "--composite", "--missing-receipt"])
 {
-    var suspended = args.Length == 3;
+    var suspended = args[^1] == "--suspended-vendor";
+    var composite = args is ["execute", "--offline", "--composite", ..];
     var clock = new FixtureClock(InvoiceFixture.PlanningTime);
-    var scenario = new InvoiceFixture(missingReceipt: false, clock);
-    var candidate = scenario.FindReceiptPlan();
+    var scenario = new InvoiceFixture(missingReceipt: args[^1] == "--missing-receipt", clock, includeComposite: composite);
+    var candidate = composite ? scenario.FindReviewPlan(InvoiceFixture.ReceiptCompositeId) : scenario.FindReceiptPlan();
     clock.Now = clock.Now.AddMinutes(1);
     var review = scenario.Executor.Execute(candidate, _ => suspended ? Truth.Unsatisfied : Truth.Satisfied);
     Console.WriteLine($"Goal: {scenario.Goal}");
     Console.WriteLine($"Receipt candidate: node {candidate.RootId}, cost {candidate.Cost}");
+    if (review.Expansion is { } expansion)
+    {
+        Console.WriteLine($"Composite {expansion.Composite.ProducerId}@{expansion.Composite.ProducerVersion}: " +
+            $"child nodes {expansion.Observer.Id}, {review.Producer.Id}.");
+        var childStatus = review.VendorObservation is null ? "skipped" : "observed";
+        Console.WriteLine($"Child {expansion.Observer.ProducerId}@{expansion.Observer.ProducerVersion}: {childStatus}.");
+    }
     if (review.VendorObservation is { } observation)
     {
         Console.WriteLine($"Observed {observation.GroundCondition}: {observation.Value}");
@@ -104,13 +114,18 @@ if (args is ["execute", "--offline"] or ["execute", "--offline", "--suspended-ve
     }
     foreach (var check in review.Prerequisites)
     {
-        var evidenceIds = string.Join(", ", check.Evidence.CurrentObservationIds);
+        var evidence = check.Evidence.CurrentObservationIds.Count == 0 ? "" :
+            $"; evidence: {string.Join(", ", check.Evidence.CurrentObservationIds)}";
         Console.WriteLine($"Rechecked node {check.NodeId}: {check.Condition} is {check.Evidence.Value} " +
-            $"({check.Evidence.Status}; evidence: {evidenceIds})");
+            $"({check.Evidence.Status}{evidence})");
     }
     Console.WriteLine($"Rule {review.Producer.ProducerId}@{review.Producer.ProducerVersion}: premise {review.Requirements}");
     if (review.InvalidatedNodeId is { } nodeId)
+    {
+        if (review.Expansion is { } failedComposite)
+            Console.WriteLine($"Composite node {failedComposite.Composite.Id} blocked by child node {nodeId}.");
         Console.WriteLine($"Stopped at {review.CheckedAt:O}: node {nodeId} invalidated. Goal unverified.");
+    }
     else
         Console.WriteLine($"Verified at {review.CheckedAt:O}: {review.Producer.Condition}");
     return 0;
@@ -124,6 +139,9 @@ if (args is not (["demo", "--offline"] or ["demo", "--offline", "--missing-recei
           dotnet run --project src/Yawn.Demo -- demo --offline --missing-receipt
           dotnet run --project src/Yawn.Demo -- execute --offline
           dotnet run --project src/Yawn.Demo -- execute --offline --suspended-vendor
+          dotnet run --project src/Yawn.Demo -- execute --offline --composite
+          dotnet run --project src/Yawn.Demo -- execute --offline --composite --suspended-vendor
+          dotnet run --project src/Yawn.Demo -- execute --offline --composite --missing-receipt
           dotnet run --project src/Yawn.Demo -- pay --offline
           dotnet run --project src/Yawn.Demo -- pay --offline --suspend-before-payment
           dotnet run --project src/Yawn.Demo -- pay --offline --require-approval

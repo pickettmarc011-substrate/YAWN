@@ -7,7 +7,8 @@ internal sealed record ReviewCheck(int NodeId, Condition Condition, Evaluation E
 
 internal sealed record ReviewResult(
     PlanNode Producer, DateTimeOffset CheckedAt, Observation? VendorObservation,
-    ImmutableArray<ReviewCheck> Prerequisites, Truth Requirements, Evaluation GoalEvidence)
+    ImmutableArray<ReviewCheck> Prerequisites, Truth Requirements, Evaluation GoalEvidence,
+    ReviewExpansion? Expansion = null)
 {
     public bool Verified => Requirements == Truth.Satisfied && GoalEvidence.Value != Truth.Unsatisfied &&
         GoalEvidence.Status != EvidenceStatus.Conflicting;
@@ -15,13 +16,15 @@ internal sealed record ReviewResult(
     public int? InvalidatedNodeId => Verified ? null : Producer.Id;
 }
 
-internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore store, EvidenceEvaluator evaluator)
+internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore store, EvidenceEvaluator evaluator,
+    ReceiptReviewComposition? composition = null)
 {
     private int observationSequence;
 
     public ReviewResult Execute(PlanCandidate candidate, Func<Term, Truth> readVendor)
     {
-        var (root, requirements, dependencies) = ReadReviewPlan(candidate);
+        var expansion = ExpandIfComposite(candidate);
+        var (root, requirements, dependencies) = ReadReviewPlan(expansion?.Plan ?? candidate);
         var check = dependencies.SingleOrDefault(node => node.Kind == PlanNodeKind.Capability);
         Observation? observation = null;
         if (check is not null)
@@ -37,22 +40,38 @@ internal sealed class InvoiceReviewExecutor(Registry registry, EvidenceStore sto
                 throw new ArgumentException("Expected the active vendor-register observation.", nameof(candidate));
             registry.ValidateGround(authorization);
 
-            var status = readVendor(vendor);
-            var observedAt = evaluator.GetUtcNow();
-            observation = new($"vendor-register-{++observationSequence}", authorization, status,
-                "synthetic-vendor-register", "fixture observation", observedAt, observedAt.AddMinutes(5),
-                $"synthetic-vendor-register/{vendor.Value}");
-            store.Add(observation);
+            var beforeRead = evaluator.GetUtcNow();
+            if (evaluator.Evaluate(authorization, beforeRead).Value == Truth.Unknown &&
+                dependencies.Where(node => node.Id != check.Id)
+                    .All(node => evaluator.Evaluate(node.Condition, beforeRead).Value == Truth.Satisfied))
+            {
+                var status = readVendor(vendor);
+                var observedAt = evaluator.GetUtcNow();
+                observation = new($"vendor-register-{++observationSequence}", authorization, status,
+                    "synthetic-vendor-register", "fixture observation", observedAt, observedAt.AddMinutes(5),
+                    $"synthetic-vendor-register/{vendor.Value}");
+                store.Add(observation);
+            }
         }
 
-        return Verify(root, requirements, dependencies, observation);
+        return Verify(root, requirements, dependencies, observation) with { Expansion = expansion };
     }
 
     // Derived conclusions are checked against current evidence instead of being stored as observations.
     public ReviewResult Verify(PlanCandidate candidate)
     {
-        var (root, requirements, dependencies) = ReadReviewPlan(candidate);
-        return Verify(root, requirements, dependencies, null);
+        var expansion = ExpandIfComposite(candidate);
+        var (root, requirements, dependencies) = ReadReviewPlan(expansion?.Plan ?? candidate);
+        return Verify(root, requirements, dependencies, null) with { Expansion = expansion };
+    }
+
+    private ReviewExpansion? ExpandIfComposite(PlanCandidate candidate)
+    {
+        var root = candidate.Nodes.Single(node => node.Id == candidate.RootId);
+        return root.CapabilityKind == CapabilityKind.Composite
+            ? (composition ?? throw new ArgumentException("No receipt composite is registered.", nameof(candidate)))
+                .Expand(candidate, root, evaluator)
+            : null;
     }
 
     private ReviewResult Verify(PlanNode root, Expression requirements,
